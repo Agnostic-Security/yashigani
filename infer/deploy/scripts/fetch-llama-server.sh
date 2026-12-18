@@ -37,12 +37,18 @@ set -euo pipefail
 REPO="${REPO:-ggml-org/llama.cpp}"
 # Both must be set together. A tag alone is not a pin — GitHub release assets
 # can be replaced in place, so the digest is what actually binds.
-LLAMA_CPP_TAG="${LLAMA_CPP_TAG:-PIN-ME}"
-ASSET_SHA256="${ASSET_SHA256:-PIN-ME}"
-
-# Known-good pin, measured 2026-09-15 on this branch:
-#   LLAMA_CPP_TAG=b10976
-#   ASSET_SHA256=a85c95ca6f5aa38c32f8ad470dba2b660e861f05a30d681b77e2bbe3bb2f5dab
+# Pin measured 2026-09-15 and re-verified twice (council 2026-12-18): tag b10976
+# resolves to commit 987498f4; the macos-arm64 asset digest below was
+# re-computed from the downloaded bytes. NOTE the ASSET_SHA256 default is the
+# macos-arm64 asset's digest: any other PLATFORM MUST pass its own ASSET_SHA256
+# (a digest mismatch fails closed, so a wrong default can only refuse, never pass).
+LLAMA_CPP_TAG="${LLAMA_CPP_TAG:-b10976}"
+LLAMA_CPP_COMMIT="${LLAMA_CPP_COMMIT:-987498f4}"
+ASSET_SHA256="${ASSET_SHA256:-a85c95ca6f5aa38c32f8ad470dba2b660e861f05a30d681b77e2bbe3bb2f5dab}"
+SIGNER_WORKFLOW="${SIGNER_WORKFLOW:-${REPO}/.github/workflows/release.yml}"
+# The CVE gate (YSG-RISK-302) requires a named human reviewer. No default.
+CVE_REVIEWER="${CVE_REVIEWER:-}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 WORK="${WORK:-$(pwd)/kuroshio-metal-fetch}"
 OUT_DIR="${OUT_DIR:-${WORK}/out}"
@@ -54,20 +60,23 @@ die() { printf '!!  FATAL: %s\n' "$*" >&2; exit 1; }
 # Host checks apply only when the artifact will be EXECUTED here. Fetching a
 # Linux asset from a Mac build host is legitimate and is how the container
 # images are produced.
+# PLATFORM must be defaulted BEFORE first use: under `set -u` the earlier order
+# aborted "PLATFORM: unbound variable" whenever the caller did not export it.
+PLATFORM="${PLATFORM:-macos-arm64}"
 RUN_CHECKS=1
 case "${PLATFORM}" in
   macos-arm64)
     if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then RUN_CHECKS=0; fi ;;
   *) [[ "$(uname -s)" == "Linux" ]] || RUN_CHECKS=0 ;;
 esac
-[[ "${LLAMA_CPP_TAG}" != "PIN-ME" && "${ASSET_SHA256}" != "PIN-ME" ]] \
+[[ "${LLAMA_CPP_TAG}" != "PIN-ME" && "${ASSET_SHA256}" != "PIN-ME" \
+   && -n "${LLAMA_CPP_TAG}" && -n "${ASSET_SHA256}" && -n "${LLAMA_CPP_COMMIT}" ]] \
   || die "LLAMA_CPP_TAG and ASSET_SHA256 must both be pinned — a tag alone is not a pin, release assets can be replaced in place"
 command -v curl >/dev/null || die "curl not found"
 
 # Platform/accelerator selects which asset of the SAME release we take. This is
 # divergence V-2 and nothing more: one upstream release, one pin, one digest
 # per asset, identical verification either side.
-PLATFORM="${PLATFORM:-macos-arm64}"
 case "${PLATFORM}" in
   macos-arm64|ubuntu-vulkan-x64|ubuntu-vulkan-arm64| \
   ubuntu-cuda-12.8-x64|ubuntu-cuda-13.3-x64|ubuntu-cuda-13.3-arm64|ubuntu-rocm-10.0-x64) ;;
@@ -82,6 +91,18 @@ esac
 EXT="tar.gz"
 ASSET="llama-${LLAMA_CPP_TAG}-bin-${PLATFORM}.${EXT}"
 URL="https://github.com/${REPO}/releases/download/${LLAMA_CPP_TAG}/${ASSET}"
+
+# --- CVE gate (YSG-RISK-302) — runs against the pinned tag BEFORE download -----
+# Fails closed: advisory match, API failure, unparseable pin, unacknowledged
+# unresolved advisories, or no named reviewer all abort the fetch.
+[[ -n "${CVE_REVIEWER}" ]] \
+  || die "CVE_REVIEWER must name the human who reviewed this pin (cve_gate.py requires it)"
+command -v python3 >/dev/null || die "python3 not found — needed for the CVE gate"
+CVE_ARGS=(--tag "${LLAMA_CPP_TAG}" --repo "${REPO}" --commit "${LLAMA_CPP_COMMIT}" --reviewer "${CVE_REVIEWER}")
+[[ "${CVE_ACK_UNRESOLVED:-0}" == "1" ]] && CVE_ARGS+=(--ack-unresolved)
+python3 -I "${HERE}/cve_gate.py" "${CVE_ARGS[@]}" \
+  || die "CVE gate BLOCKED ${LLAMA_CPP_TAG} — see output above. Refusing to fetch."
+CVE_GATE_RUN=true
 
 mkdir -p "${WORK}"
 log "fetching ${ASSET}"
@@ -118,11 +139,19 @@ log "digest verified: ${ACTUAL}"
 # it is recorded in the manifest, so the gap travels with the artefact.
 ATTESTED=false
 if [[ "${ALLOW_UNATTESTED:-0}" == "1" ]]; then
-  log "WARNING: attestation check bypassed by ALLOW_UNATTESTED=1 — recorded in the manifest"
+  printf '!!  WARNING: ALLOW_UNATTESTED=1 — build-provenance attestation SKIPPED. This artefact is trusted on a digest alone; manifest records build_provenance_attested=false.\n' >&2
 else
   command -v gh >/dev/null \
     || die "gh CLI not found — needed to verify upstream build provenance. Install it, or set ALLOW_UNATTESTED=1 to accept a digest-only pin (recorded in the manifest)."
-  gh attestation verify "${WORK}/${ASSET}" -R "${REPO}" >/dev/null 2>&1 \
+  # Pin workflow + commit, not just repo: resolve the tag, require it to equal
+  # the pinned commit (rev-parse equality), then bind attestation to it.
+  FULL_SHA="$(gh api "repos/${REPO}/commits/${LLAMA_CPP_TAG}" --jq .sha 2>/dev/null || true)"
+  [[ "${FULL_SHA}" =~ ^[0-9a-f]{40}$ ]] \
+    || die "could not resolve ${LLAMA_CPP_TAG} to a commit via gh api — refusing"
+  [[ "${FULL_SHA}" == "${LLAMA_CPP_COMMIT}"* ]] \
+    || die "tag ${LLAMA_CPP_TAG} resolves to ${FULL_SHA}, expected ${LLAMA_CPP_COMMIT}* — tag moved or pin wrong. Refusing."
+  gh attestation verify "${WORK}/${ASSET}" -R "${REPO}" \
+      --source-digest "${FULL_SHA}" --signer-workflow "${SIGNER_WORKFLOW}" >/dev/null 2>&1 \
     || die "build-provenance attestation FAILED for ${ASSET}.
 The asset is not attested to have been built by ${REPO}'s CI from its tagged source.
 Refusing — a matching digest alone does not establish provenance."
@@ -153,22 +182,28 @@ case "${PLATFORM}" in
   *cuda*)               BACKEND_LIB="libggml-cuda" ;;
   *rocm*)               BACKEND_LIB="libggml-hip" ;;
 esac
-find "${BIN_DIR}" -maxdepth 1 -name "${BACKEND_LIB}*" | grep -q . \
+[[ -n "$(find "${BIN_DIR}" -maxdepth 1 -name "${BACKEND_LIB}*")" ]] \
   || die "expected backend library ${BACKEND_LIB}* not found in the ${PLATFORM} artifact — refusing"
 log "backend library present: ${BACKEND_LIB}"
 
 if [[ "${PLATFORM}" == "macos-arm64" && "${RUN_CHECKS}" == "1" ]]; then
-  otool -L "${BIN}" | grep -q "libggml-metal" \
+  BIN_LIBS="$(otool -L "${BIN}")" || die "otool -L failed on llama-server"
+  grep -q "libggml-metal" <<<"${BIN_LIBS}" \
     || die "llama-server does not link libggml-metal — CPU-only artefact, refusing"
-  otool -L "$(find "${BIN_DIR}" -maxdepth 1 -name 'libggml-metal*.dylib' | head -1)" \
-    | grep -qi "Metal.framework" || die "libggml-metal does not link Metal.framework — refusing"
+  METAL_DYLIB="$(find "${BIN_DIR}" -maxdepth 1 -name 'libggml-metal*.dylib' | head -1)"
+  METAL_LIBS="$(otool -L "${METAL_DYLIB}")" || die "otool -L failed on ${METAL_DYLIB}"
+  grep -qi "Metal.framework" <<<"${METAL_LIBS}" || die "libggml-metal does not link Metal.framework — refusing"
 fi
 
 # Containment invariant: the engine must never be able to fetch a model
 # itself. Pulls go through the control plane's gated, audited adapters.
+# Capture first, grep after: `otool | grep -q && die` under pipefail can skip
+# the die when grep exits early and otool takes SIGPIPE (SC2337).
 if [[ "${RUN_CHECKS}" == "1" && "$(uname -s)" == "Darwin" ]]; then
-otool -L "${BIN}" | grep -qi "curl" \
-  && die "llama-server links libcurl — the engine could fetch models directly, violating the egress-mediation invariant (D16). Refusing."
+  LINKED_LIBS="$(otool -L "${BIN}")" || die "otool -L failed on llama-server — cannot verify no-libcurl invariant"
+  if grep -qi "curl" <<<"${LINKED_LIBS}"; then
+    die "llama-server links libcurl — the engine could fetch models directly, violating the egress-mediation invariant (D16). Refusing."
+  fi
 fi
 
 # Strongest available check short of loading a model: ask the binary what it
@@ -200,7 +235,8 @@ LIBCOUNT="$(find "${OUT_DIR}" -maxdepth 1 \( -name '*.dylib' -o -name '*.so' -o 
 [[ "${LIBCOUNT}" -gt 0 ]] || die "no shared libraries copied from ${BIN_DIR} — the artifact would not start"
 
 DIGEST="$(shasum -a 256 "${OUT_DIR}/llama-server" | awk '{print $1}')"
-FILES="$(cd "${OUT_DIR}" && shasum -a 256 llama-server $(ls *.dylib *.so *.so.* 2>/dev/null) \
+FILES="$(cd "${OUT_DIR}" && find . -maxdepth 1 -type f \( -name llama-server -o -name '*.dylib' -o -name '*.so' -o -name '*.so.*' \) \
+  | sed 's|^\./||' | sort | xargs shasum -a 256 \
   | awk '{printf "    {\"file\": \"%s\", \"sha256\": \"%s\"},\n", $2, $1}' | sed '$ s/,$//')"
 
 cat > "${OUT_DIR}/llama-server.manifest.json" <<EOF
@@ -226,7 +262,9 @@ ${FILES}
   "fetched_on_macos": "$(sw_vers -productVersion)",
   "signed": false,
   "notarized": false,
-  "cve_gate_run": false
+  "cve_gate_run": ${CVE_GATE_RUN},
+  "cve_gate_reviewer": "${CVE_REVIEWER}",
+  "cve_gate_ack_unresolved": $([[ "${CVE_ACK_UNRESOLVED:-0}" == "1" ]] && echo true || echo false)
 }
 EOF
 
