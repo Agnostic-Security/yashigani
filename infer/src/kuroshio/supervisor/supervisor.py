@@ -31,6 +31,8 @@ dependency graph minimal.
 
 from __future__ import annotations
 
+import os
+
 import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -38,6 +40,7 @@ from typing import Callable, Protocol
 
 from kuroshio.models import ResolvedModel
 from kuroshio.supervisor.process import (
+    build_child_env,
     DeviceProbe,
     ProcessHandle,
     ProcessRunner,
@@ -473,7 +476,7 @@ class Supervisor:
         self._evict_if_over_capacity()
         port = self._port_allocator()
         args = self.build_args(resolved_model, load_config, port)
-        handle = self._runner.spawn(binary=self._binary, args=args, env={})
+        handle = self._runner.spawn(binary=self._binary, args=args, env=build_child_env(os.environ))
         if self._readiness_probe is not None:
             try:
                 self._readiness_probe.wait_until_ready(port)

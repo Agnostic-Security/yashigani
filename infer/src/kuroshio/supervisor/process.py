@@ -14,6 +14,48 @@ import signal
 import subprocess
 from abc import ABC, abstractmethod
 
+# ---------------------------------------------------------------------------
+# Child-process environment hygiene (YSG-RISK, Laura F1 / Captain F7, 2026-12-18)
+#
+# supervisor.py spawned the llama-server child with env={}, and the old Popen
+# wrapper did `env=env or None` — so {} became None and the child INHERITED the
+# full control-plane environment (Captain measured 41 vars, incl. DYLD_*, HF_TOKEN
+# and LLAMA_ARG_*, any of which redirects the child's loader, model URL or RPC
+# peers). Shared defect: Linux inherited it too.
+#
+# Fix: the child gets a MINIMAL, allowlisted env, never the parent's. The Popen
+# wrapper now honours the dict literally — {} means an EMPTY env, not inherit-all.
+# ---------------------------------------------------------------------------
+
+# Only these keys are forwarded from the parent (Metal shader cache / temp dir).
+# The set is deliberately tiny; a live small-model smoke validates nothing more
+# is needed, and anything added here is re-checked against the deny prefixes.
+_CHILD_ENV_ALLOW: tuple[str, ...] = ("HOME", "TMPDIR")
+
+# Belt-and-braces: even if an allow entry is added carelessly, a key with any of
+# these prefixes NEVER reaches the child — loader injection (DYLD_/LD_) and the
+# llama.cpp / Ollama self-redirect knobs (HF_*, LLAMA_*, OLLAMA_*), plus our own
+# control-plane config (YSG_*) which the child does not read.
+_CHILD_ENV_DENY_PREFIXES: tuple[str, ...] = (
+    "DYLD_", "LD_", "HF_", "HUGGING", "LLAMA_", "OLLAMA_", "YSG_",
+)
+
+
+def build_child_env(parent_env: "dict[str, str]") -> dict[str, str]:
+    """Return the minimal allowlisted environment for a spawned llama-server.
+
+    Never returns the parent environment. An empty result is valid and means
+    "spawn with an empty env", which the Popen wrapper honours literally.
+    """
+    out: dict[str, str] = {}
+    for key in _CHILD_ENV_ALLOW:
+        if any(key.startswith(p) for p in _CHILD_ENV_DENY_PREFIXES):
+            continue
+        val = parent_env.get(key)
+        if val is not None:
+            out[key] = val
+    return out
+
 
 class ProcessHandle(ABC):
     """A handle to a spawned process (real or fake)."""
@@ -85,7 +127,7 @@ class SubprocessProcessRunner(ProcessRunner):
         # LaunchAgent with weeks of uptime will not.
         popen = subprocess.Popen(  # noqa: S603 - binary path is operator/config-controlled, not request input
             [binary, *args],
-            env=env or None,
+            env=env,  # honour the dict literally — {} is an EMPTY env, never inherit-all
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
