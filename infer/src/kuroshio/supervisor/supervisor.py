@@ -36,6 +36,8 @@ import os
 import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
+from pathlib import Path
 from typing import Callable, Protocol
 
 from kuroshio.models import ResolvedModel
@@ -60,6 +62,21 @@ class ProvenanceVerifier(Protocol):
     Protocol only defines the calling contract."""
 
     def verify(self, resolved_model: ResolvedModel) -> None: ...
+
+
+class BinaryVerifier(Protocol):
+    """Structural contract for serve-time verification of the llama-server
+    binary itself. `Supervisor.load()` calls `verify()` immediately before
+    each REAL spawn (not the already-resident fast path) and treats any raised
+    exception as fail-closed: no process is exec'd.
+
+    This closes the TOCTOU gap the fetch-time Sigstore attestation cannot: the
+    attestation proves the bytes were genuine WHEN FETCHED, but a swap of the
+    on-disk binary between fetch and spawn would otherwise exec unverified code
+    (Captain/Nico, 6.0 Mac red-team). Implementations decide what "fails"
+    means (digest mismatch, missing file)."""
+
+    def verify(self, binary_path: str) -> None: ...
 
 
 class ReadinessProbe(Protocol):
@@ -244,6 +261,7 @@ class Supervisor:
         provenance_verifier: ProvenanceVerifier | None = None,
         readiness_probe: ReadinessProbe | None = None,
         device_probe: DeviceProbe | None = None,
+        binary_verifier: BinaryVerifier | None = None,
     ) -> None:
         self._runner = process_runner
         self._binary = llama_server_binary
@@ -256,6 +274,7 @@ class Supervisor:
         # run, so probe at most once rather than per load.
         self._device_cache: list[str] | None = None
         self._provenance_verifier = provenance_verifier
+        self._binary_verifier = binary_verifier
         self._readiness_probe = readiness_probe
         self._instances: dict[str, ModelInstance] = {}
         self._inflight: dict[str, int] = {}
@@ -476,6 +495,11 @@ class Supervisor:
         self._evict_if_over_capacity()
         port = self._port_allocator()
         args = self.build_args(resolved_model, load_config, port)
+        # Serve-time binary verification (TOCTOU): verify the on-disk binary
+        # immediately before exec, fail-closed. The fetch-time attestation
+        # only covered the bytes as fetched.
+        if self._binary_verifier is not None:
+            self._binary_verifier.verify(self._binary)
         handle = self._runner.spawn(binary=self._binary, args=args, env=build_child_env(os.environ))
         if self._readiness_probe is not None:
             try:
@@ -585,3 +609,45 @@ __all__ = [
     "Supervisor",
     "SupervisorError",
 ]
+
+
+class Sha256BinaryVerifier:
+    """Concrete `BinaryVerifier`: SHA-256 the on-disk binary and refuse to spawn
+    unless it matches the pinned digest (the `ASSET_SHA256` recorded by
+    fetch-llama-server.sh). Hashing is cached by (resolved path, size, mtime_ns)
+    so a hot path that re-spawns the same unchanged binary does not re-hash tens
+    of MB every cold-load; any size/mtime change forces a re-hash."""
+
+    def __init__(self, expected_sha256: str) -> None:
+        digest = expected_sha256.strip().lower()
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise SupervisorError(
+                f"Sha256BinaryVerifier: expected_sha256 is not a 64-hex digest: {expected_sha256!r}"
+            )
+        self._expected = digest
+        self._cache: tuple[str, int, int, str] | None = None
+
+    def verify(self, binary_path: str) -> None:
+        try:
+            p = Path(binary_path).resolve()
+            st = p.stat()
+        except OSError as exc:
+            raise SupervisorError(
+                f"refusing to spawn: llama-server binary not readable at {binary_path!r}: {exc}"
+            ) from exc
+        key = (str(p), st.st_size, st.st_mtime_ns)
+        if self._cache is not None and self._cache[:3] == key:
+            actual = self._cache[3]
+        else:
+            h = hashlib.sha256()
+            with p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+            actual = h.hexdigest()
+            self._cache = (str(p), st.st_size, st.st_mtime_ns, actual)
+        if actual != self._expected:
+            raise SupervisorError(
+                "refusing to spawn: llama-server binary digest does not match the "
+                f"pinned ASSET_SHA256. expected {self._expected}, on-disk {actual} "
+                f"({p}). The binary was swapped or corrupted after fetch (TOCTOU)."
+            )
