@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -22,6 +23,13 @@ from kuroshio.containment.hooks import default_first_parse_jail_hook
 from kuroshio.models import ProvenanceKind
 
 PINNED_REVISION = "a" * 40
+
+# Dynamically-recent so the catalog's require() (called with no explicit now=,
+# i.e. real wall-clock) never ages out as the calendar advances — the 2026-07-22
+# literal rotted on 2026-10-20 at the 90-day trust age.
+RECENT_ISSUED_AT = (datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)).strftime(
+    "%Y-%m-%dT%H:%M:%SZ"
+)
 
 
 def test_resolve_downloads_and_ingests(tmp_blob_store: BlobStore, minimal_gguf_bytes: bytes) -> None:
@@ -136,9 +144,7 @@ def _signed_catalog_with(private_key, public_key, *, sha256: str) -> SignedCatal
         "sha256": sha256,
         "lfs_object_id": "b" * 64,
         "provenance_tier": "vetted",
-        "issued_at": "2026-07-22T00:00:00Z",
-        # generous window so this fixed timestamp never spuriously expires
-        # against real wall-clock time in these tests (no explicit `now=`).
+        "issued_at": RECENT_ISSUED_AT,
         "max_trust_age_seconds": 90 * 24 * 3600,
         "signer_key_id": "test-key",
     }

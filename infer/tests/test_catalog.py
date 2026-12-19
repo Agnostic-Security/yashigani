@@ -26,7 +26,13 @@ from kuroshio.catalog import (
 REVISION = "b" * 40
 GOOD_SHA256 = "c" * 64
 GOOD_LFS_OBJECT_ID = "f" * 64
-ISSUED_AT = "2026-07-22T00:00:00Z"
+# Dynamically-recent so entries checked against real wall-clock (tests with no
+# explicit now=) never age out as the calendar advances — the 2026-07-22 literal
+# rotted on 2026-10-20 once it crossed the 90-day trust age. Expiry tests derive
+# their injected now= from ISSUED_AT_DT, so they stay internally consistent
+# whatever the run date, while still exercising the real TTL logic.
+ISSUED_AT_DT = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+ISSUED_AT = ISSUED_AT_DT.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _make_signed_entry(private_key, **overrides) -> SignedCatalogEntry:
@@ -363,7 +369,7 @@ def test_require_rejects_expired_manifest_no_override(keypair) -> None:
     catalog = SignedCatalog(CatalogVerifier(public_key))
     catalog.load_entries([entry])
 
-    issued = datetime(2026, 7, 22, 0, 0, 0, tzinfo=timezone.utc)
+    issued = ISSUED_AT_DT
     past_ttl = issued + timedelta(seconds=61)
     with pytest.raises(CatalogVerificationError, match="max trust age"):
         catalog.require("acme/tiny-model", REVISION, "tiny-model.Q4_K_M.gguf", now=past_ttl)
@@ -375,7 +381,7 @@ def test_require_accepts_manifest_still_within_ttl(keypair) -> None:
     catalog = SignedCatalog(CatalogVerifier(public_key))
     catalog.load_entries([entry])
 
-    issued = datetime(2026, 7, 22, 0, 0, 0, tzinfo=timezone.utc)
+    issued = ISSUED_AT_DT
     within_ttl = issued + timedelta(seconds=59)
     fetched = catalog.require("acme/tiny-model", REVISION, "tiny-model.Q4_K_M.gguf", now=within_ttl)
     assert fetched.sha256 == GOOD_SHA256
@@ -390,7 +396,7 @@ def test_require_rejects_manifest_that_was_admitted_before_it_expired(keypair) -
     catalog = SignedCatalog(CatalogVerifier(public_key))
     catalog.load_entries([entry])  # admitted fine — signature is valid regardless of age
 
-    issued = datetime(2026, 7, 22, 0, 0, 0, tzinfo=timezone.utc)
+    issued = ISSUED_AT_DT
     long_after = issued + timedelta(days=30)
     with pytest.raises(CatalogVerificationError, match="max trust age"):
         catalog.require("acme/tiny-model", REVISION, "tiny-model.Q4_K_M.gguf", now=long_after)

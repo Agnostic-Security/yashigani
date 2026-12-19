@@ -42,6 +42,13 @@ TEST_PASSPHRASE = b"a-test-passphrase-16-plus-chars"
 REVISION = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
 CONVERT_TOOL_COMMIT = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3"
 
+# Dynamically-recent so entries checked against real wall-clock (tests with no
+# explicit now=) never age out as the calendar advances — the 2026-07-22 literal
+# rotted on 2026-10-20 at the 90-day trust age. Expiry tests derive now= from
+# ISSUED_AT_DT so they stay internally consistent whatever the run date.
+ISSUED_AT_DT = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+ISSUED_AT = ISSUED_AT_DT.strftime("%Y-%m-%dT%H:%M:%SZ")
+
 
 @pytest.fixture()
 def signing_keypair():
@@ -128,7 +135,7 @@ def _mint_pull_entry(
     # (real wall-clock time) never spuriously expire relative to the fixed
     # issued_at below.
     max_trust_age_seconds: int = 90 * 24 * 3600,
-    issued_at: str = "2026-07-22T00:00:00Z",
+    issued_at: str = ISSUED_AT,
 ) -> SignedCatalogEntry:
     # Explicit typed kwargs (not a **dict-unpack) mirroring ManifestSigner.mint's
     # own signature — mypy cannot verify a `dict[str, object]` unpack against
@@ -201,7 +208,7 @@ def test_expired_manifest_rejected_at_require_time(signing_keypair) -> None:
     catalog = SignedCatalog(CatalogVerifier(public_key))
     catalog.load_entries([entry])
 
-    long_after = datetime(2026, 7, 22, 0, 0, 0, tzinfo=timezone.utc) + timedelta(days=1)
+    long_after = ISSUED_AT_DT + timedelta(days=1)
     with pytest.raises(CatalogVerificationError, match="max trust age"):
         catalog.require("acme/tiny-model", REVISION, "tiny-model.Q4_K_M.gguf", now=long_after)
 
@@ -367,11 +374,11 @@ def test_convert_manifest_rejects_expired(signing_keypair, tmp_path: Path) -> No
         provenance_tier="converted-derived",
         signer_key_id="k1",
         max_trust_age_seconds=60,
-        issued_at="2026-07-22T00:00:00Z",
+        issued_at=ISSUED_AT,
     )
 
     verifier = ConvertedManifestVerifier(public_key)
-    long_after = datetime(2026, 7, 22, 0, 0, 0, tzinfo=timezone.utc) + timedelta(days=1)
+    long_after = ISSUED_AT_DT + timedelta(days=1)
     with pytest.raises(ConvertedManifestVerificationError, match="max trust age"):
         verify_converted_manifest(entry, output_path=output_path, verifier=verifier, now=long_after)
 

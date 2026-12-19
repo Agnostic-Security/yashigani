@@ -27,7 +27,12 @@ from kuroshio.provenance_reverify import ServeTimeProvenanceVerifier, ServeTimeV
 REVISION = "b" * 40
 GOOD_SHA256 = "c" * 64
 GOOD_LFS_OBJECT_ID = "f" * 64
-ISSUED_AT = "2026-07-22T00:00:00Z"
+# Dynamically-recent so verify() against real wall-clock (tests with no injected
+# clock=) never ages out as the calendar advances — the 2026-07-22 literal rotted
+# on 2026-10-20 at the 90-day trust age. The expiry test derives its clock= from
+# ISSUED_AT_DT so it stays internally consistent whatever the run date.
+ISSUED_AT_DT = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
+ISSUED_AT = ISSUED_AT_DT.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class _ConvertedFields(TypedDict):
@@ -192,7 +197,7 @@ def test_verify_rejects_expired_manifest(keypair) -> None:
     private_key, public_key = keypair
     entry = _make_signed_entry(private_key, max_trust_age_seconds=60)
     model = _resolved_hf_model(entry)
-    issued = datetime(2026, 7, 22, 0, 0, 0, tzinfo=UTC)
+    issued = ISSUED_AT_DT
     long_after = issued + timedelta(days=1)
     verifier = ServeTimeProvenanceVerifier(catalog_verifier=CatalogVerifier(public_key), clock=lambda: long_after)
     with pytest.raises(ServeTimeVerificationError, match="max trust age"):
