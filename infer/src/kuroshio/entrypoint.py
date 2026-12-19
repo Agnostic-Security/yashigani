@@ -29,6 +29,9 @@ Env-var contract (source of truth: the inline comment block in
     YSG_KUROSHIO_ROLE                     REQUIRED. classifier | chat | puller.
     YSG_KUROSHIO_BLOB_STORE_ROOT          optional (already exists — config.py); defaults
                                         under the operator's home directory.
+    YSG_KUROSHIO_LLAMA_SERVER_SHA256      optional; pinned ASSET_SHA256 of the llama-server
+                                        binary (from the fetch manifest). When set, the binary is
+                                        SHA-256-verified fail-closed before every spawn (TOCTOU).
     YSG_KUROSHIO_LLAMA_SERVER_BINARY      optional, default "llama-server"; ABSENT in the
                                         puller image (the puller never spawns it — the
                                         puller image ships no llama-server binary at
@@ -107,9 +110,16 @@ from fastapi import FastAPI
 from kuroshio.app import create_app
 from kuroshio.blobstore.store import BlobStore
 from kuroshio.config import EngineConfig, _default_blob_store_root
+import logging
+
 from kuroshio.supervisor.process import SubprocessProcessRunner
 from kuroshio.supervisor.readiness import HttpReadinessProbe
-from kuroshio.supervisor.supervisor import LoadConfig, ResourceLimits, Supervisor
+from kuroshio.supervisor.supervisor import (
+    LoadConfig,
+    ResourceLimits,
+    Sha256BinaryVerifier,
+    Supervisor,
+)
 from kuroshio.upstream import HttpxUpstreamClient
 
 #: The three container roles the deploy layer builds (see infer/deploy/README.md's
@@ -121,7 +131,10 @@ _FALSE_VALUES = frozenset({"false", "0", "no"})
 
 _ROLE_ENV = "YSG_KUROSHIO_ROLE"
 _BLOB_STORE_ROOT_ENV = "YSG_KUROSHIO_BLOB_STORE_ROOT"
+logger = logging.getLogger(__name__)
+
 _LLAMA_SERVER_BINARY_ENV = "YSG_KUROSHIO_LLAMA_SERVER_BINARY"
+_LLAMA_SERVER_SHA256_ENV = "YSG_KUROSHIO_LLAMA_SERVER_SHA256"
 _LICENCE_TIER_ENV = "YSG_KUROSHIO_LICENCE_TIER"
 _PER_USER_CONTEXT_ENV = "YSG_KUROSHIO_PER_USER_CONTEXT"
 
@@ -302,6 +315,29 @@ def _resolve_blob_store_root(env: Mapping[str, str]) -> Path:
     return _default_blob_store_root(env)
 
 
+def _build_binary_verifier(env: Mapping[str, str], role: str) -> Sha256BinaryVerifier | None:
+    """Construct the serve-time binary verifier from the pinned ASSET_SHA256.
+
+    The digest is the one `fetch-llama-server.sh` records in its manifest; the deploy
+    layer surfaces it as ``YSG_KUROSHIO_LLAMA_SERVER_SHA256``. When present it is
+    enforced fail-closed at every spawn. When absent on a role that SPAWNS a binary
+    (classifier/chat, not puller) we log a loud warning rather than refuse — so an
+    existing deploy that has not yet wired the digest still boots — but a swapped
+    binary would then go uncaught, which is exactly what the warning says.
+    """
+    sha = (env.get(_LLAMA_SERVER_SHA256_ENV) or "").strip()
+    if sha:
+        return Sha256BinaryVerifier(sha)
+    if role != "puller":
+        logger.warning(
+            "%s is not set: serve-time llama-server binary verification is DISABLED for "
+            "role %r. A binary swapped between fetch and spawn (TOCTOU) would NOT be caught. "
+            "Wire the pinned ASSET_SHA256 from the fetch manifest to enforce it.",
+            _LLAMA_SERVER_SHA256_ENV, role,
+        )
+    return None
+
+
 def load_role_config(env: Mapping[str, str]) -> RoleConfig:
     """Parse the full env-var contract into a `RoleConfig`.
 
@@ -399,8 +435,10 @@ def create_asgi_app(env: Mapping[str, str] | None = None) -> FastAPI:
     role_config = load_role_config(active_env)
 
     blob_store = BlobStore(role_config.engine_config.blob_store_root)
+    binary_verifier = _build_binary_verifier(active_env, role_config.role)
     supervisor = Supervisor(
         process_runner=SubprocessProcessRunner(),
+        binary_verifier=binary_verifier,
         llama_server_binary=role_config.engine_config.llama_server_binary,
         idle_unload_seconds=role_config.engine_config.idle_unload_seconds,
         max_resident_models=role_config.engine_config.max_resident_models,
