@@ -356,6 +356,12 @@ class Supervisor:
 
     def build_args(self, resolved_model: ResolvedModel, load_config: LoadConfig, port: int) -> list[str]:
         args: list[str] = ["--model", str(resolved_model.blob_path), "--port", str(port)]
+        # Red-Council (6.0 Mac): llama-server DEFAULTS enable the Web UI and bind
+        # is operator-controlled. The gateway is the ONLY client, so strip the UI
+        # (attack surface we never use) and pin loopback. Flags verified present in
+        # the pinned b10976 build via --help. (`--host` natively accepts a UNIX
+        # socket path ending in .sock — the C.4 UDS transport will set it here.)
+        args += ["--host", "127.0.0.1", "--no-webui"]
         if load_config.n_gpu_layers is not None:
             args += ["--n-gpu-layers", str(load_config.n_gpu_layers)]
         for rule in load_config.override_tensor:
@@ -376,6 +382,13 @@ class Supervisor:
         args += ["--parallel", str(parallel)]
         if load_config.slot_save_path is not None:
             args += ["--slot-save-path", load_config.slot_save_path]
+        else:
+            # The /slots monitoring endpoint is ENABLED by default and returns
+            # per-slot state INCLUDING prompts — a cross-user leak. When no
+            # slot-save path is configured nothing needs that endpoint, so close
+            # it. A deploy that sets slot_save_path has opted into slot
+            # persistence (which uses /slots), so it is left enabled there.
+            args += ["--no-slots"]
         # --ctx-size is emitted AFTER --parallel is known, because llama-server
         # DIVIDES total context across slots. Measured on the pinned build:
         #
