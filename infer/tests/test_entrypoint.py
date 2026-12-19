@@ -18,11 +18,14 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from kuroshio.blobstore.store import BlobStore
 from kuroshio.config import EngineConfig
 from kuroshio.entrypoint import (
     VALID_ROLES,
     EntrypointConfigError,
     RoleConfig,
+    _build_pull_resolver,
+    _translate_pull_body,
     create_asgi_app,
     load_role_config,
 )
@@ -296,14 +299,49 @@ def test_create_asgi_app_builds_a_working_fastapi_app(tmp_path: Path) -> None:
     assert (tmp_path / "meta").is_dir()
 
 
-def test_create_asgi_app_wires_pull_resolver_none_for_every_role(tmp_path: Path) -> None:
-    """Captain's decision: v1 always passes pull_resolver=None (see module docstring) —
-    /api/pull must 501 in every role until source-adapter env wiring lands."""
-    for env_builder in (_classifier_env, _chat_env, _puller_env):
+def test_create_asgi_app_501s_pull_on_non_puller_roles(tmp_path: Path) -> None:
+    """classifier/chat have no egress and no blob-store WRITE (D29) → pull_resolver is
+    None → /api/pull must still 501. Only the puller is wired (next test)."""
+    for env_builder in (_classifier_env, _chat_env):
         app = create_asgi_app(env_builder(tmp_path))
         client = TestClient(app)
         resp = client.post("/api/pull", json={"repo_id": "acme/x"})
         assert resp.status_code == 501
+
+
+def test_build_pull_resolver_only_wires_the_puller(tmp_path: Path) -> None:
+    """Shared Linux+Mac wiring (D24): the puller gets a real resolver backed by the
+    existing HuggingFaceAdapter; classifier/chat get None."""
+    store = BlobStore(tmp_path / "blobs")
+    assert _build_pull_resolver({}, "classifier", store) is None
+    assert _build_pull_resolver({}, "chat", store) is None
+    resolver = _build_pull_resolver({}, "puller", store)
+    assert callable(resolver)
+
+
+def test_translate_pull_body_requires_pinned_repo_revision_filename() -> None:
+    """The native pull contract demands all three; a missing field raises ValueError
+    (surfaced by iter_pull_progress as an error status line, never a 500)."""
+    for bad in ({}, {"repo_id": "acme/x"}, {"repo_id": "acme/x", "revision": "abc1234"}):
+        with pytest.raises(ValueError, match="missing required field"):
+            _translate_pull_body(bad)
+    good = _translate_pull_body(
+        {"repo_id": "acme/x", "revision": "abc1234", "filename": "m.gguf", "licence_accepted": True}
+    )
+    assert good == {
+        "repo_id": "acme/x",
+        "revision": "abc1234",
+        "filename": "m.gguf",
+        "expected_sha256": None,
+        "licence_accepted": True,
+    }
+
+
+def test_translate_pull_body_defaults_licence_accepted_false() -> None:
+    """licence_accepted is a control (adapter refuses the pull when False), so it must
+    default to False when the caller omits it — never silently True."""
+    out = _translate_pull_body({"repo_id": "acme/x", "revision": "abc1234", "filename": "m.gguf"})
+    assert out["licence_accepted"] is False
 
 
 def test_create_asgi_app_fails_closed_on_missing_role(tmp_path: Path) -> None:

@@ -83,19 +83,20 @@ valid int/bool) DOES fail closed, since a silently-ignored typo in an explicit o
 worse than refusing to start (e.g. a typo'd "YSG_KUROSHIO_EXPECT_GPU=treu" silently defaulting
 to `False` would quietly disable the GPU-engaged healthz hard-fail gate).
 
-Pull-resolver wiring (Captain's decision — see ``infer/deploy/README.md``'s "Classifier /
-chat / puller container split" section): this v1 wiring always constructs the app with
-``pull_resolver=None`` regardless of role. No source-adapter env vars (Hugging Face
-repo/token allowlist, catalog path, licence-acceptance policy) exist in the documented
-contract yet — none of the compose/Helm manifests set any such var even for the puller
-role — so inventing an adapter wiring here would be guessing, not following the contract.
-``/api/pull`` therefore returns 501 in every role until a follow-up increment adds real
-source-adapter env-var wiring. This is not a regression on finding #4(b) (write-path
-isolation): that vector is already closed at the deploy layer today, because only the
-puller container/pod's compose service / Helm Deployment is granted blob-store WRITE
-access in the first place (`kuroshio-classifier` / `kuroshio-chat` mount the blob volume
-read-only) — a `pull_resolver=None` app cannot write regardless of which container it
-runs in, so this is belt-and-braces, not the primary control.
+Pull-resolver wiring (see ``infer/deploy/README.md``'s "Classifier / chat / puller
+container split" section): the PULLER role is wired to the existing, fully-tested
+``HuggingFaceAdapter`` (``_build_pull_resolver``) so ``/api/pull`` actually fetches on
+the one role that has egress and blob-store WRITE (D29); classifier and chat get
+``pull_resolver=None`` and therefore still 501 on ``/api/pull``. This wiring is SHARED —
+one code path for Linux and macOS, no ``sys.platform`` branch (D24) — because the gap it
+closes (`pull_resolver` was a ``None`` stub) was shared across both platforms. Provenance
+is catalog-authoritative when a ``SignedCatalog`` is wired; until the signing/key-custody
+pipeline exists (open decision D-B) the adapter records ``provenance_tier=
+"unverified-dev-mode"`` honestly while a pinned revision + ``expected_sha256`` still gate
+the bytes. Write-path isolation is defence-in-depth, not the primary control: the deploy
+layer already grants blob-store WRITE only to the puller container/pod (`kuroshio-
+classifier` / `kuroshio-chat` mount the blob volume read-only), so a non-puller app cannot
+write regardless, which is also why only the puller receives a resolver here.
 """
 
 from __future__ import annotations
@@ -103,7 +104,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
+
+if TYPE_CHECKING:
+    from kuroshio.models import ResolvedModel
 
 from fastapi import FastAPI
 
@@ -338,6 +342,77 @@ def _build_binary_verifier(env: Mapping[str, str], role: str) -> Sha256BinaryVer
     return None
 
 
+_PULL_REQUIRED_KEYS = ("repo_id", "revision", "filename")
+
+
+def _translate_pull_body(body: Mapping[str, Any]) -> dict[str, Any]:
+    """Map an `/api/pull` request body to `HuggingFaceAdapter.resolve()` kwargs.
+
+    The engine's native pull contract is explicit — ``repo_id`` + a PINNED
+    ``revision`` (commit hash, never a floating tag; the adapter enforces this)
+    + ``filename`` — rather than ollama's opaque ``name:tag``, because the
+    supply-chain guard (council High / Laura F2-F3 / Nico #1) requires a pinned
+    revision and a `.gguf` filename that ollama's reference shape cannot carry.
+    A missing required key raises `ValueError`, which `iter_pull_progress`
+    surfaces as an ollama-shaped ``{"status":"error"}`` line (not a 500).
+    """
+    missing = [k for k in _PULL_REQUIRED_KEYS if not str(body.get(k, "")).strip()]
+    if missing:
+        raise ValueError(
+            "/api/pull body is missing required field(s): "
+            f"{', '.join(missing)} (need repo_id, revision=<commit-hash>, filename=<*.gguf>)"
+        )
+    return {
+        "repo_id": body["repo_id"],
+        "revision": body["revision"],
+        "filename": body["filename"],
+        "expected_sha256": (str(body["expected_sha256"]).strip() or None)
+        if body.get("expected_sha256") is not None
+        else None,
+        "licence_accepted": bool(body.get("licence_accepted", False)),
+    }
+
+
+def _build_pull_resolver(
+    env: Mapping[str, str], role: str, blob_store: BlobStore
+) -> "Callable[[dict[str, Any]], ResolvedModel] | None":
+    """Wire the `/api/pull` source adapter — shared Linux+Mac, no platform branch (D24).
+
+    Role-gated to the puller (D29): the puller is the ONLY role with egress and
+    the ONLY blob-store writer, so classifier/chat get `None` → `/api/pull` 501s
+    there exactly as before. For the puller it reuses the existing, fully-tested
+    `HuggingFaceAdapter` + `HttpxDownloader` (the only network-touching adapter)
+    — no new code, no Mac-specific path.
+
+    Provenance tier: a `SignedCatalog` makes the catalog's signed sha256
+    authoritative with no override. No signing/key-custody pipeline exists yet
+    (open decision D-B), so — mirroring `_build_binary_verifier`'s warn-don't-
+    refuse stance — this wires the adapter WITHOUT a catalog, which the adapter
+    itself records honestly as ``provenance_tier="unverified-dev-mode"`` and a
+    pinned revision + sha256 still gate the bytes. When a signed catalog lands,
+    it attaches here via env with no change to this contract.
+    """
+    if role != "puller":
+        return None
+
+    from kuroshio.adapters.downloader import HttpxDownloader
+    from kuroshio.adapters.huggingface import HuggingFaceAdapter
+
+    logger.warning(
+        "pull source adapter is wired WITHOUT a signed catalog (no key-custody "
+        "pipeline yet — decision D-B). Hugging Face pulls record "
+        "provenance_tier='unverified-dev-mode'; a pinned revision + expected_sha256 "
+        "still gate the bytes, but no signed manifest is authoritative. Wire a "
+        "SignedCatalog once a key exists to enforce catalog-authoritative digests."
+    )
+    adapter = HuggingFaceAdapter(blob_store, HttpxDownloader())
+
+    def _resolve(body: dict[str, Any]) -> ResolvedModel:
+        return adapter.resolve(**_translate_pull_body(body))
+
+    return _resolve
+
+
 def load_role_config(env: Mapping[str, str]) -> RoleConfig:
     """Parse the full env-var contract into a `RoleConfig`.
 
@@ -458,7 +533,7 @@ def create_asgi_app(env: Mapping[str, str] | None = None) -> FastAPI:
         supervisor=supervisor,
         upstream=upstream,
         default_load_config=role_config.default_load_config,
-        pull_resolver=None,
+        pull_resolver=_build_pull_resolver(active_env, role_config.role, blob_store),
     )
 
 
