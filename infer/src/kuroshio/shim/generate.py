@@ -51,7 +51,22 @@ def translate_generate_request(ollama_request: dict[str, Any], *, cache_prompt: 
     for ollama_key, llama_key in _OPTION_MAP.items():
         if ollama_key in options:
             llama_request[llama_key] = options[ollama_key]
+    _apply_format(ollama_request, llama_request)
     return llama_request
+
+
+def _apply_format(ollama_request: dict[str, Any], llama_request: dict[str, Any]) -> None:
+    """Translate ollama's `format` constraint into llama-server's `json_schema`.
+
+    See `shim.chat._apply_format` for the full rationale — identical mapping:
+    `"json"` -> `{}` (any valid JSON), a schema dict -> that schema, anything
+    else left unconstrained (shared Linux+Mac).
+    """
+    fmt = ollama_request.get("format")
+    if fmt == "json":
+        llama_request["json_schema"] = {}
+    elif isinstance(fmt, dict) and fmt:
+        llama_request["json_schema"] = fmt
 
 
 def _ndjson_chunk(model: str, response: str, *, done: bool, extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -66,16 +81,18 @@ def _ndjson_chunk(model: str, response: str, *, done: bool, extra: dict[str, Any
     return obj
 
 
-def generate_event_to_ndjson(event: dict[str, Any], model: str) -> tuple[bytes, bool]:
-    """Translate ONE decoded llama-server SSE event into one ollama NDJSON line.
+def generate_event_to_obj(event: dict[str, Any], model: str) -> tuple[dict[str, Any], bool]:
+    """Build ONE ollama generate object (dict) from one llama-server event.
 
-    Returns `(ndjson_line_bytes, is_final)` — see `chat.chat_event_to_ndjson`
-    for why this is exposed per-event rather than only as a batch translator.
+    Returns `(obj, is_final)`. Single source of field/stat shape, shared by
+    BOTH the streaming NDJSON path (`generate_event_to_ndjson`) and the
+    non-stream single-object path (`generate_response_to_obj`), so the two
+    framings can never diverge in field set. See `chat.chat_event_to_obj`.
     """
     stop = bool(event.get("stop", False))
     content = str(event.get("content", ""))
     if not stop:
-        return format_ndjson_line(_ndjson_chunk(model, content, done=False)), False
+        return _ndjson_chunk(model, content, done=False), False
 
     timings = event.get("timings") or {}
     extra = {
@@ -95,7 +112,30 @@ def generate_event_to_ndjson(event: dict[str, Any], model: str) -> tuple[bytes, 
         "eval_count": event.get("tokens_predicted", 0),
         "eval_duration": timings.get("predicted_ms", 0),
     }
-    return format_ndjson_line(_ndjson_chunk(model, content, done=True, extra=extra)), True
+    return _ndjson_chunk(model, content, done=True, extra=extra), True
+
+
+def generate_event_to_ndjson(event: dict[str, Any], model: str) -> tuple[bytes, bool]:
+    """Streaming framing wrapper over `generate_event_to_obj` — see
+    `chat.chat_event_to_ndjson`.
+    """
+    obj, is_final = generate_event_to_obj(event, model)
+    return format_ndjson_line(obj), is_final
+
+
+def generate_response_to_obj(llama_response: dict[str, Any], model: str) -> dict[str, Any]:
+    """Non-stream `/api/generate`: build the single aggregated ollama object.
+
+    When the client sends `stream: false`, ollama returns ONE JSON object whose
+    `response` holds the WHOLE completion and whose remaining fields match the
+    streaming `done: true` line. Reuses `generate_event_to_obj` with `stop`
+    forced True so the field/stat shape is identical BY CONSTRUCTION. See
+    `chat.chat_response_to_obj`.
+    """
+    event = dict(llama_response)
+    event["stop"] = True
+    obj, _ = generate_event_to_obj(event, model)
+    return obj
 
 
 def translate_generate_events_to_ndjson(events: Iterable[dict[str, Any]], model: str) -> Iterator[bytes]:
@@ -112,7 +152,9 @@ def translate_sse_lines_to_ndjson(sse_lines: Iterable[str], model: str) -> Itera
 
 __all__ = [
     "translate_generate_request",
+    "generate_event_to_obj",
     "generate_event_to_ndjson",
+    "generate_response_to_obj",
     "translate_generate_events_to_ndjson",
     "translate_sse_lines_to_ndjson",
 ]

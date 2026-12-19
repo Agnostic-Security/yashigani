@@ -25,19 +25,23 @@ import httpx
 from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from kuroshio.blobstore.store import BlobStore
 from kuroshio.containment.hooks import OutputInspectionHook, noop_output_inspection_hook
 from kuroshio.models import ResolvedModel
-from kuroshio.shim.chat import chat_event_to_ndjson, translate_chat_request
+from kuroshio.shim.chat import chat_event_to_ndjson, chat_response_to_obj, translate_chat_request
 from kuroshio.shim.embeddings import (
     translate_embed_response,
     translate_embeddings_request,
     translate_embeddings_response,
 )
 from kuroshio.shim.framing import parse_sse_line
-from kuroshio.shim.generate import generate_event_to_ndjson, translate_generate_request
+from kuroshio.shim.generate import (
+    generate_event_to_ndjson,
+    generate_response_to_obj,
+    translate_generate_request,
+)
 from kuroshio.shim.ps import PsRow, synthesize_ps
 from kuroshio.shim.pull import iter_pull_progress
 from kuroshio.shim.show import synthesize_show
@@ -280,7 +284,7 @@ def create_app(
         return synthesize_ps(rows)
 
     @app.post("/api/chat")
-    async def api_chat(request: Request) -> StreamingResponse:
+    async def api_chat(request: Request) -> Response:
         body = await request.json()
         model = _require_model(body.get("model", ""))
         _require_chat_template(model)
@@ -288,8 +292,23 @@ def create_app(
         llama_request = translate_chat_request(body, cache_prompt=load_config.cache_prompt)
         _clamp_request_params(llama_request)
         model_name = body.get("model", "")
+        # ollama parity: `stream` controls ONLY the HTTP framing of our reply —
+        # `true`/absent -> NDJSON stream; `false` -> one aggregated JSON object
+        # (Content-Type application/json). `translate_chat_request` forwarded the
+        # same flag to llama-server, so stream:false yields a single /completion
+        # body we read with request_json. Egress inspection runs on BOTH legs.
+        want_stream = bool(body.get("stream", True))
 
         _acquire_slot_or_429(model.sha256)
+
+        if not want_stream:
+            try:
+                llama_response = await upstream.request_json(f"{_base_url(instance.port)}/completion", llama_request)
+            finally:
+                supervisor.release_request_slot(model.sha256)
+            inspected = output_inspection_hook(llama_response)
+            supervisor.touch(model.sha256)
+            return JSONResponse(chat_response_to_obj(inspected, model_name))
 
         async def event_stream() -> AsyncIterator[bytes]:
             try:
@@ -309,15 +328,27 @@ def create_app(
         return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 
     @app.post("/api/generate")
-    async def api_generate(request: Request) -> StreamingResponse:
+    async def api_generate(request: Request) -> Response:
         body = await request.json()
         model = _require_model(body.get("model", ""))
         instance = await _ensure_loaded(model)
         llama_request = translate_generate_request(body, cache_prompt=load_config.cache_prompt)
         _clamp_request_params(llama_request)
         model_name = body.get("model", "")
+        # ollama parity: see /api/chat — `stream:false` -> one aggregated JSON
+        # object; egress inspection runs on both legs.
+        want_stream = bool(body.get("stream", True))
 
         _acquire_slot_or_429(model.sha256)
+
+        if not want_stream:
+            try:
+                llama_response = await upstream.request_json(f"{_base_url(instance.port)}/completion", llama_request)
+            finally:
+                supervisor.release_request_slot(model.sha256)
+            inspected = output_inspection_hook(llama_response)
+            supervisor.touch(model.sha256)
+            return JSONResponse(generate_response_to_obj(inspected, model_name))
 
         async def event_stream() -> AsyncIterator[bytes]:
             try:

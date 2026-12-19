@@ -69,7 +69,32 @@ def translate_chat_request(ollama_request: dict[str, Any], *, cache_prompt: bool
     for ollama_key, llama_key in _OPTION_MAP.items():
         if ollama_key in options:
             llama_request[llama_key] = options[ollama_key]
+    _apply_format(ollama_request, llama_request)
     return llama_request
+
+
+def _apply_format(ollama_request: dict[str, Any], llama_request: dict[str, Any]) -> None:
+    """Translate ollama's `format` constraint into llama-server's `json_schema`.
+
+    ollama `/api/chat` and `/api/generate` accept a `format` field:
+      - `"json"`      -> constrain output to any syntactically-valid JSON value;
+      - a schema dict -> constrain output to that JSON Schema.
+    llama-server's `/completion` accepts a `json_schema` object and compiles it
+    to a GBNF grammar internally; an empty schema (`{}`) accepts any JSON value,
+    which is the exact analogue of ollama's `"json"`. Without this mapping a
+    structured-output request was silently unconstrained — the model was free to
+    emit prose, breaking every ollama client that relies on `format` (shared
+    Linux+Mac gap; the live grammar-compilation leg is verified on the Mac
+    parity run, this translation is unit-asserted here).
+
+    Anything else (missing, empty string, or a non-dict/non-"json" value) leaves
+    the request unconstrained, matching ollama's own permissive handling.
+    """
+    fmt = ollama_request.get("format")
+    if fmt == "json":
+        llama_request["json_schema"] = {}
+    elif isinstance(fmt, dict) and fmt:
+        llama_request["json_schema"] = fmt
 
 
 def _ndjson_chunk(model: str, content: str, *, done: bool, extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -84,25 +109,25 @@ def _ndjson_chunk(model: str, content: str, *, done: bool, extra: dict[str, Any]
     return obj
 
 
-def chat_event_to_ndjson(event: dict[str, Any], model: str) -> tuple[bytes, bool]:
-    """Translate ONE decoded llama-server SSE event dict into one ollama NDJSON line.
+def chat_event_to_obj(event: dict[str, Any], model: str) -> tuple[dict[str, Any], bool]:
+    """Build ONE ollama chat object (dict) from one llama-server event.
 
     Each llama-server event is shaped `{"content": str, "stop": bool,
     "timings": {...}}` (native completion streaming shape). The final event
-    (`stop: true`) becomes the ollama `"done": true` line, carrying through
+    (`stop: true`) becomes the ollama `"done": true` object, carrying through
     whatever timing stats llama-server reported (`total_duration`,
     `eval_count`, `eval_duration` — the fields the GPU-pressure dashboard
     and existing consumers read).
 
-    Returns `(ndjson_line_bytes, is_final)` — exposed per-event (rather than
-    only as a batch translator) so a true streaming caller (the async HTTP
-    app) can forward each line to the client as it arrives, without
-    buffering the whole response first.
+    Returns `(obj, is_final)`. This is the single source of field/stat shape,
+    shared by BOTH the streaming NDJSON path (`chat_event_to_ndjson`) and the
+    non-stream single-object path (`chat_response_to_obj`), so the two framings
+    can never diverge in field set.
     """
     stop = bool(event.get("stop", False))
     content = str(event.get("content", ""))
     if not stop:
-        return format_ndjson_line(_ndjson_chunk(model, content, done=False)), False
+        return _ndjson_chunk(model, content, done=False), False
 
     timings = event.get("timings") or {}
     extra = {
@@ -112,7 +137,37 @@ def chat_event_to_ndjson(event: dict[str, Any], model: str) -> tuple[bytes, bool
         "eval_count": event.get("tokens_predicted", 0),
         "eval_duration": timings.get("predicted_ms", 0),
     }
-    return format_ndjson_line(_ndjson_chunk(model, content, done=True, extra=extra)), True
+    return _ndjson_chunk(model, content, done=True, extra=extra), True
+
+
+def chat_event_to_ndjson(event: dict[str, Any], model: str) -> tuple[bytes, bool]:
+    """Streaming framing: translate ONE llama-server SSE event into one ollama
+    NDJSON line. Thin byte-framing wrapper over `chat_event_to_obj` — exposed
+    per-event so the async HTTP app can forward each line as it arrives without
+    buffering the whole response first.
+    """
+    obj, is_final = chat_event_to_obj(event, model)
+    return format_ndjson_line(obj), is_final
+
+
+def chat_response_to_obj(llama_response: dict[str, Any], model: str) -> dict[str, Any]:
+    """Non-stream `/api/chat`: build the single aggregated ollama object.
+
+    When the client sends `stream: false`, ollama returns ONE JSON object
+    (Content-Type `application/json`, not NDJSON) whose `message.content` holds
+    the WHOLE completion and whose remaining fields are exactly the streaming
+    `done: true` line's fields. llama-server's non-stream `/completion` reply is
+    a single object with the full `content` plus the same `timings`/`tokens_*`
+    stats as a final streaming event — so we reuse `chat_event_to_obj` with
+    `stop` forced True. Forcing `stop` (rather than trusting llama-server to set
+    it in non-stream mode) makes the field/stat shape identical to the streaming
+    final line BY CONSTRUCTION and never depends on an unverified upstream
+    detail.
+    """
+    event = dict(llama_response)
+    event["stop"] = True
+    obj, _ = chat_event_to_obj(event, model)
+    return obj
 
 
 def translate_chat_events_to_ndjson(events: Iterable[dict[str, Any]], model: str) -> Iterator[bytes]:
@@ -131,7 +186,9 @@ def translate_sse_lines_to_ndjson(sse_lines: Iterable[str], model: str) -> Itera
 
 __all__ = [
     "translate_chat_request",
+    "chat_event_to_obj",
     "chat_event_to_ndjson",
+    "chat_response_to_obj",
     "translate_chat_events_to_ndjson",
     "translate_sse_lines_to_ndjson",
 ]
