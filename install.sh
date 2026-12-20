@@ -357,6 +357,11 @@ YSG_RUNTIME_4WAY="${YSG_RUNTIME_4WAY:-}"
 # Default empty → resolution runs. Override: --ollama-port N or YASHIGANI_HOST_OLLAMA_PORT=N.
 YASHIGANI_HOST_OLLAMA_PORT="${YASHIGANI_HOST_OLLAMA_PORT:-}"
 
+# Mac host-native inference engine (YSG-RISK-325). "ollama" (default, unchanged) or
+# "kuroshio" (first-party engine, launchd service accounts; NO Ollama requirement).
+# Flag: --inference-engine; env: YASHIGANI_INFERENCE_ENGINE. Applies to macOS only.
+YASHIGANI_INFERENCE_ENGINE="${YASHIGANI_INFERENCE_ENGINE:-ollama}"
+
 # LAURA-411-001 — inference-backend firewall hardening (consent-gated convenience).
 # Non-interactive: applies only when --secure-backend-firewall is passed.
 # Interactive: prompts the operator at the end of install.
@@ -492,6 +497,9 @@ OPTIONS
                                           VRAM and prompts interactively when multiple cards
                                           are present. Equivalent to setting YSG_GPU_INDEX.
                                           Example: --gpu-index 1 (selects the second card).
+  --inference-engine ollama|kuroshio      Mac only (default ollama). kuroshio = first-party host-native
+                                          engine via launchd service accounts; no Ollama needed.
+                                          See infer/deploy/macos/install-kuroshio-macos.sh.
   --ollama-port  N                        Mac Apple Metal only. Port where the host-native
                                           ollama process is listening on 127.0.0.1.
                                           Without this flag install.sh resolves the port
@@ -932,6 +940,15 @@ parse_args() {
         fi
         YSG_GPU_INDEX="$_raw_gpu_index"
         export YSG_GPU_INDEX
+        shift 2
+        ;;
+      --inference-engine)
+        YASHIGANI_INFERENCE_ENGINE="${2:?'--inference-engine requires ollama|kuroshio'}"
+        case "$YASHIGANI_INFERENCE_ENGINE" in
+          ollama|kuroshio) ;;
+          *) log_error "--inference-engine must be ollama or kuroshio, got: ${YASHIGANI_INFERENCE_ENGINE}"; exit 1 ;;
+        esac
+        export YASHIGANI_INFERENCE_ENGINE
         shift 2
         ;;
       --ollama-port)
@@ -3176,7 +3193,13 @@ check_installer_preflight() {
   # proceeding. If Ollama is not found, prompt the operator to start it or provide
   # the custom port via --ollama-port flag.
   # Linux deployments skip this check (they use containerized KUROSHIO instead).
-  if [[ "${YSG_OS:-}" == "macos" ]] && [[ "${MODE:-}" == "compose" || "${YSG_RUNTIME:-}" == "docker" ]]; then
+  if [[ "${YSG_OS:-}" == "macos" && "${YASHIGANI_INFERENCE_ENGINE:-ollama}" == "kuroshio" ]]; then
+    # YSG-RISK-325: first-party engine, no Ollama probe/requirement. The privileged
+    # account + launchd step is gated and printed, never run (the install user has no sudo).
+    log_info "Inference engine: kuroshio (host-native, launchd). Ollama is NOT required."
+    log_info "  Prepare: infer/deploy/macos/install-kuroshio-macos.sh --llama-dir <fetch-llama-server.sh output>"
+    log_info "  then ONE admin step (printed by that script): sudo <staging>/privileged-setup.sh ..."
+  elif [[ "${YSG_OS:-}" == "macos" ]] && [[ "${MODE:-}" == "compose" || "${YSG_RUNTIME:-}" == "docker" ]]; then
     # Determine the Ollama port: explicit --ollama-port flag, env var, or default 11434.
     local _ollama_port="${YASHIGANI_HOST_OLLAMA_PORT:-11434}"
     local _ollama_check_url="http://127.0.0.1:${_ollama_port}/api/tags"
@@ -9453,7 +9476,8 @@ compose_up() {
   # via ${YASHIGANI_HOST_OLLAMA_PORT:-11434} compose interpolation.
   if [[ "${YSG_GPU_TYPE:-none}" == "apple_metal" ]] && \
      [[ "$(uname -s)" == "Darwin" ]] && \
-     [[ "$MODE" != "k8s" ]]; then
+     [[ "$MODE" != "k8s" ]] && \
+     [[ "${YASHIGANI_INFERENCE_ENGINE:-ollama}" != "kuroshio" ]]; then
     _resolve_host_ollama_port || return 1
     # Persist to docker/.env so future compose re-runs (upgrade, docker compose restart)
     # pick up the same port without needing to re-run install.sh.
