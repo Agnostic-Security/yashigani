@@ -294,11 +294,19 @@ class Supervisor:
         return min(requested, limit)
 
     def clamp_max_tokens(self, requested: int | None) -> int | None:
-        """Clamp a requested max-tokens/n_predict value to the configured ceiling (never rejects)."""
+        """Clamp a requested max-tokens/n_predict value to the configured ceiling (never rejects).
+
+        A missing value (`None`) and a NEGATIVE value both mean "generate without
+        a caller-imposed bound" — ollama/llama-server treat `n_predict=-1` and
+        OpenAI treat an absent `max_tokens` as "until stop/context". Left
+        unclamped, either lets one request run to the full context window and pin
+        a slot (only 2-4 exist) — a trivial availability DoS (red-team F1). Both
+        are therefore clamped to the ceiling when one is configured.
+        """
         limit = self._resource_limits.max_tokens_per_request
         if limit is None:
             return requested
-        if requested is None:
+        if requested is None or requested < 0:
             return limit
         return min(requested, limit)
 

@@ -259,6 +259,20 @@ def test_clamp_max_tokens_caps_at_configured_max(fake_process_runner: FakeProces
     assert supervisor.clamp_max_tokens(2048) == 512
 
 
+def test_clamp_max_tokens_treats_unbounded_as_the_ceiling(fake_process_runner: FakeProcessRunner) -> None:
+    # red-team F1: None (omitted) and negative (-1 = "infinite") must both clamp
+    # to the ceiling, never pass through unbounded.
+    limits = ResourceLimits(max_tokens_per_request=512)
+    supervisor = Supervisor(process_runner=fake_process_runner, resource_limits=limits)
+    assert supervisor.clamp_max_tokens(None) == 512
+    assert supervisor.clamp_max_tokens(-1) == 512
+    assert supervisor.clamp_max_tokens(0) == 0  # 0 = "prompt only", a real bound, left as-is
+    # with no ceiling configured, nothing is imposed
+    unlimited = Supervisor(process_runner=fake_process_runner, resource_limits=ResourceLimits())
+    assert unlimited.clamp_max_tokens(None) is None
+    assert unlimited.clamp_max_tokens(-1) == -1
+
+
 def test_acquire_request_slot_raises_at_concurrency_ceiling(fake_process_runner: FakeProcessRunner) -> None:
     limits = ResourceLimits(max_concurrent_requests=2)
     supervisor = Supervisor(process_runner=fake_process_runner, resource_limits=limits)

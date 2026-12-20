@@ -197,6 +197,33 @@ def test_api_generate_stream_false_returns_single_json_object(tmp_blob_store, in
     assert body["response"] == "the whole answer"
 
 
+def test_api_generate_enforces_token_ceiling_when_num_predict_omitted(tmp_blob_store, ingested_model) -> None:
+    # red-team F1: a request that omits num_predict must still be clamped to the
+    # configured ceiling in the OUTGOING llama-server body, not left unbounded.
+    from kuroshio.supervisor.supervisor import ResourceLimits
+
+    sse = ['data: {"content": "", "stop": true, "timings": {"predicted_ms": 1}}', ""]
+    app, _supervisor, upstream = _build_app(
+        tmp_blob_store, sse_lines=sse, resource_limits=ResourceLimits(max_tokens_per_request=256)
+    )
+    client = TestClient(app)
+    client.post("/api/generate", json={"model": "llama3:8b", "prompt": "hi"})  # no num_predict
+    assert upstream.requested_bodies[0]["n_predict"] == 256
+
+
+def test_api_generate_clamps_negative_num_predict(tmp_blob_store, ingested_model) -> None:
+    # num_predict:-1 ("infinite") must be floored to the ceiling, not forwarded.
+    from kuroshio.supervisor.supervisor import ResourceLimits
+
+    sse = ['data: {"content": "", "stop": true, "timings": {"predicted_ms": 1}}', ""]
+    app, _supervisor, upstream = _build_app(
+        tmp_blob_store, sse_lines=sse, resource_limits=ResourceLimits(max_tokens_per_request=256)
+    )
+    client = TestClient(app)
+    client.post("/api/generate", json={"model": "llama3:8b", "prompt": "hi", "options": {"num_predict": -1}})
+    assert upstream.requested_bodies[0]["n_predict"] == 256
+
+
 def test_api_chat_stream_true_still_ndjson(tmp_blob_store, ingested_model) -> None:
     # regression: the default (streaming) path is unchanged.
     sse_lines = [

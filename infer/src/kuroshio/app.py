@@ -215,8 +215,13 @@ def create_app(
         request params to the supervisor's configured ceilings."""
         if "n_ctx" in llama_request:
             llama_request["n_ctx"] = supervisor.clamp_context_length(llama_request["n_ctx"])
-        if "n_predict" in llama_request:
-            llama_request["n_predict"] = supervisor.clamp_max_tokens(llama_request["n_predict"])
+        # ALWAYS enforce the n_predict ceiling — even when the client omits it
+        # (absent/negative = "unbounded", which pins a slot; red-team F1). When
+        # no ceiling is configured clamp_max_tokens returns None and we leave the
+        # request untouched.
+        clamped_n_predict = supervisor.clamp_max_tokens(llama_request.get("n_predict"))
+        if clamped_n_predict is not None:
+            llama_request["n_predict"] = clamped_n_predict
 
     def _resident_display_name(sha256: str) -> str:
         """Best-effort human-readable name for a resident model, for use in the
@@ -518,8 +523,11 @@ def create_app(
         if request.method != "POST":
             raise HTTPException(status_code=405, detail="only POST is supported by this v1 passthrough foundation")
 
-        if "max_tokens" in body:
-            body["max_tokens"] = supervisor.clamp_max_tokens(body["max_tokens"])
+        # ALWAYS enforce the ceiling — an absent/negative max_tokens means
+        # "until stop/context" and would pin a slot (red-team F1), same as /api.
+        clamped_max_tokens = supervisor.clamp_max_tokens(body.get("max_tokens"))
+        if clamped_max_tokens is not None:
+            body["max_tokens"] = clamped_max_tokens
 
         _acquire_slot_or_429(instance.sha256)
 
