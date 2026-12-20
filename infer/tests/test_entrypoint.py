@@ -337,6 +337,16 @@ def test_translate_pull_body_requires_pinned_repo_revision_filename() -> None:
     }
 
 
+def test_translate_pull_body_rejects_truthy_string_licence_accepted() -> None:
+    """red-team F5: only the JSON boolean `true` accepts the licence. bool("false")
+    is True, so a string value must NOT pass the gate."""
+    for sneaky in ("false", "true", "0", "no", "yes"):
+        out = _translate_pull_body({"repo_id": "acme/x", "revision": "abc1234", "filename": "m.gguf", "licence_accepted": sneaky})
+        assert out["licence_accepted"] is False, f"string {sneaky!r} must not accept the licence"
+    out_true = _translate_pull_body({"repo_id": "acme/x", "revision": "abc1234", "filename": "m.gguf", "licence_accepted": True})
+    assert out_true["licence_accepted"] is True
+
+
 def test_translate_pull_body_defaults_licence_accepted_false() -> None:
     """licence_accepted is a control (adapter refuses the pull when False), so it must
     default to False when the caller omits it — never silently True."""

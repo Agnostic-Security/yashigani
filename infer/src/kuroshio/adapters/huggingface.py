@@ -93,15 +93,15 @@ class HuggingFaceAdapter(SourceAdapter):
         licence_accepted: bool = False,
         **_: Any,
     ) -> ResolvedModel:
-        if not _REVISION_RE.match(revision):
+        if not _REVISION_RE.fullmatch(revision):
             raise InvalidRevisionError(
                 f"revision {revision!r} is not a pinned commit hash (7-40 hex chars); "
                 "floating branches/tags (e.g. 'main') are refused — see council review "
                 "High finding on supply-chain provenance"
             )
-        if not _REPO_ID_RE.match(repo_id):
+        if not _REPO_ID_RE.fullmatch(repo_id):
             raise InvalidRepoReferenceError(f"repo_id {repo_id!r} failed the allowlist guard")
-        if not _FILENAME_RE.match(filename):
+        if not _FILENAME_RE.fullmatch(filename):
             raise InvalidRepoReferenceError(f"filename {filename!r} failed the allowlist guard (must be *.gguf)")
         try:
             reject_dotdot_segments(repo_id)

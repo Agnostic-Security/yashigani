@@ -62,6 +62,21 @@ def test_resolve_refuses_floating_branch_revision(tmp_blob_store: BlobStore, min
     assert downloader.requested_urls == []  # never even attempted
 
 
+def test_resolve_refuses_revision_with_trailing_newline(tmp_blob_store: BlobStore, minimal_gguf_bytes: bytes) -> None:
+    # red-team F6: `^...$` + re.match let a trailing newline slip past ($ matches
+    # before a final \n). fullmatch closes it — a smuggled newline must be refused.
+    downloader = FakeDownloader(minimal_gguf_bytes)
+    adapter = HuggingFaceAdapter(tmp_blob_store, downloader)
+    with pytest.raises(InvalidRevisionError):
+        adapter.resolve(
+            repo_id="acme/tiny-model",
+            revision=PINNED_REVISION + "\n",
+            filename="tiny-model.gguf",
+            licence_accepted=True,
+        )
+    assert downloader.requested_urls == []
+
+
 def test_resolve_refuses_unsafe_repo_id(tmp_blob_store: BlobStore, minimal_gguf_bytes: bytes) -> None:
     downloader = FakeDownloader(minimal_gguf_bytes)
     adapter = HuggingFaceAdapter(tmp_blob_store, downloader)

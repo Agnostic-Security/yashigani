@@ -369,7 +369,11 @@ def _translate_pull_body(body: Mapping[str, Any]) -> dict[str, Any]:
         "expected_sha256": (str(body["expected_sha256"]).strip() or None)
         if body.get("expected_sha256") is not None
         else None,
-        "licence_accepted": bool(body.get("licence_accepted", False)),
+        # Only the JSON boolean `true` accepts the licence — NOT a truthy string.
+        # bool("false") is True, so bool(...) would let {"licence_accepted":"false"}
+        # (or any non-empty string) pass the gate (red-team F5). The real download
+        # gate also defaults False, but the attestation must mean what it says.
+        "licence_accepted": body.get("licence_accepted") is True,
     }
 
 
