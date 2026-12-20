@@ -43,6 +43,7 @@ from kuroshio.shim.generate import (
     translate_generate_request,
 )
 from kuroshio.shim.ps import PsRow, synthesize_ps
+from kuroshio.shim.schema_guard import SchemaTooComplexError
 from kuroshio.shim.pull import iter_pull_progress
 from kuroshio.shim.show import synthesize_show
 from kuroshio.shim.tags import synthesize_tags
@@ -294,7 +295,10 @@ def create_app(
         model = _require_model(body.get("model", ""))
         _require_chat_template(model)
         instance = await _ensure_loaded(model)
-        llama_request = translate_chat_request(body, cache_prompt=load_config.cache_prompt)
+        try:
+            llama_request = translate_chat_request(body, cache_prompt=load_config.cache_prompt)
+        except SchemaTooComplexError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         _clamp_request_params(llama_request)
         model_name = body.get("model", "")
         # ollama parity: `stream` controls ONLY the HTTP framing of our reply —
@@ -337,7 +341,10 @@ def create_app(
         body = await request.json()
         model = _require_model(body.get("model", ""))
         instance = await _ensure_loaded(model)
-        llama_request = translate_generate_request(body, cache_prompt=load_config.cache_prompt)
+        try:
+            llama_request = translate_generate_request(body, cache_prompt=load_config.cache_prompt)
+        except SchemaTooComplexError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         _clamp_request_params(llama_request)
         model_name = body.get("model", "")
         # ollama parity: see /api/chat — `stream:false` -> one aggregated JSON

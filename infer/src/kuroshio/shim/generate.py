@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Iterator
 
 from kuroshio.shim.framing import format_ndjson_line, parse_sse_events
+from kuroshio.shim.schema_guard import validate_json_schema
 
 _OPTION_MAP: dict[str, str] = {
     "temperature": "temperature",
@@ -66,6 +67,9 @@ def _apply_format(ollama_request: dict[str, Any], llama_request: dict[str, Any])
     if fmt == "json":
         llama_request["json_schema"] = {}
     elif isinstance(fmt, dict) and fmt:
+        # Bound the schema before it reaches llama-server's grammar compiler
+        # (YSG-RISK-329). Raises SchemaTooComplexError -> HTTP 400 in app.py.
+        validate_json_schema(fmt)
         llama_request["json_schema"] = fmt
 
 
