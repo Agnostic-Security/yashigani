@@ -77,6 +77,11 @@ _LFS_OBJECT_ID_RE = _SHA256_HEX
 # Quant label, e.g. "Q4_K_M", "Q8_0", "F16" — matches the llama.cpp naming
 # convention used elsewhere in this package (gguf/quant_types.py).
 _QUANT_RE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
+# Public model name a caller pulls by (ollama-style `qwen3:1.7b`,
+# `namespace/model:tag`, `hf.co/user/repo:Q4_K_M`). Bounded, no whitespace —
+# it is part of the SIGNED covenant, so the name a caller asks for is the name
+# an admin vetted, not an attacker-chosen alias onto someone else's bytes.
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
 
 # No eternal-trust window (red-team finding #2: "a signed manifest needs a
 # short TTL"). 180 days is a generous ceiling for a commodity-engine mint
@@ -127,6 +132,11 @@ class SignedCatalogEntry:
         repo_id: Hugging Face repo id (`namespace/name` or `name`).
         revision: pinned commit hash (never a floating branch).
         filename: the exact GGUF filename within the repo.
+        name: the public pull name this entry is admitted under (ollama-style,
+            e.g. `qwen3:1.7b`). Part of the SIGNED covenant, so a caller that
+            pulls by name gets the exact (repo, revision, filename, sha256) an
+            admin vetted — an attacker cannot alias a trusted name onto other
+            bytes without invalidating the signature.
         quant: the quantization label asserted for this file (e.g.
             `"Q4_K_M"`) — part of the signed tuple per finding #3's schema.
         sha256: the AUTHORITATIVE digest — used as `expected_sha256` for the
@@ -161,6 +171,7 @@ class SignedCatalogEntry:
     repo_id: str
     revision: str
     filename: str
+    name: str
     quant: str
     sha256: str
     lfs_object_id: str
@@ -185,6 +196,11 @@ class SignedCatalogEntry:
             )
         if not _QUANT_RE.match(self.quant):
             raise ValueError(f"catalog entry quant {self.quant!r} failed the allowlist guard")
+        if not _NAME_RE.match(self.name):
+            raise ValueError(
+                f"catalog entry name {self.name!r} failed the allowlist guard — a pull name must be a "
+                "bounded, whitespace-free model identifier (e.g. 'qwen3:1.7b')"
+            )
         _parse_issued_at(self.issued_at)  # raises ValueError on malformed/naive timestamps
         if self.max_trust_age_seconds <= 0:
             raise ValueError(
@@ -206,6 +222,7 @@ class SignedCatalogEntry:
             "repo_id": self.repo_id,
             "revision": self.revision,
             "filename": self.filename,
+            "name": self.name,
             "quant": self.quant,
             "sha256": self.sha256.lower(),
             "lfs_object_id": self.lfs_object_id.lower(),
@@ -235,6 +252,7 @@ class SignedCatalogEntry:
             "repo_id": self.repo_id,
             "revision": self.revision,
             "filename": self.filename,
+            "name": self.name,
             "quant": self.quant,
             "sha256": self.sha256,
             "lfs_object_id": self.lfs_object_id,
@@ -338,6 +356,10 @@ class SignedCatalog:
         self._verifier = verifier
         self._revocation_source: RevocationSource = revocation_source or StaticRevocationSource()
         self._entries: dict[tuple[str, str, str], SignedCatalogEntry] = {}
+        # Pull-by-name index (YSG-RISK-326): public name -> admitted entry. A
+        # name must map to exactly one entry; a duplicate name is a provisioning
+        # error and is refused at load time (fail closed), never last-wins.
+        self._by_name: dict[str, SignedCatalogEntry] = {}
 
     def load_entries(self, entries: Iterable[SignedCatalogEntry]) -> None:
         """Verify every entry FIRST, then admit them all — atomically per
@@ -347,9 +369,28 @@ class SignedCatalog:
         entries = list(entries)
         for entry in entries:
             self._verifier.verify(entry)  # fail closed: refuse the whole batch on any bad signature
+        # Refuse a duplicate pull-name BEFORE mutating any state — a name that
+        # resolves to a different (repo, revision, filename), whether already
+        # admitted or appearing twice in THIS batch, is an ambiguous alias and
+        # the whole batch is rejected (fail closed), so a name can never
+        # silently repoint onto other bytes.
+        seen: dict[str, tuple[str, str, str]] = {
+            name: (e.repo_id, e.revision, e.filename) for name, e in self._by_name.items()
+        }
+        for entry in entries:
+            incoming_key = (entry.repo_id, entry.revision, entry.filename)
+            existing_key = seen.get(entry.name)
+            if existing_key is not None and existing_key != incoming_key:
+                raise CatalogVerificationError(
+                    f"duplicate pull name {entry.name!r} maps to two different models "
+                    f"({existing_key[0]}@{existing_key[1]}/{existing_key[2]} vs "
+                    f"{entry.repo_id}@{entry.revision}/{entry.filename}) — refusing the batch"
+                )
+            seen[entry.name] = incoming_key
         for entry in entries:
             key = (entry.repo_id, entry.revision, entry.filename)
             self._entries[key] = entry
+            self._by_name[entry.name] = entry
 
     def require(
         self,
@@ -382,6 +423,24 @@ class SignedCatalog:
                 f"signed catalog entry for {repo_id}@{revision}/{filename} is on the deny-list — refusing"
             )
         return entry
+
+    def resolve_by_name(self, name: str, *, now: datetime | None = None) -> SignedCatalogEntry:
+        """Resolve a public pull name to its admitted entry (YSG-RISK-326).
+
+        This is the only name-based lookup. The name is part of the signed
+        covenant, so the returned (repo_id, revision, filename, sha256) is the
+        one an admin vetted under that name — a caller pulling `qwen3:1.7b`
+        cannot be redirected onto other bytes. The resolved entry is run back
+        through `require()` so a name-based pull inherits EVERY admission check
+        (presence, TTL, revocation); nothing is trusted just because it was
+        indexed at load time."""
+        entry = self._by_name.get(name)
+        if entry is None:
+            raise CatalogVerificationError(
+                f"no signed catalog entry for pull name {name!r} — network pulls require an "
+                "admin-provisioned, counter-signed manifest entry; there is no override"
+            )
+        return self.require(entry.repo_id, entry.revision, entry.filename, now=now)
 
 
 __all__ = [

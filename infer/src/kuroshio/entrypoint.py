@@ -107,6 +107,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 if TYPE_CHECKING:
+    from kuroshio.catalog import SignedCatalog
     from kuroshio.models import ResolvedModel
 
 from fastapi import FastAPI
@@ -377,8 +378,67 @@ def _translate_pull_body(body: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pull_name_from_body(body: Mapping[str, Any]) -> str | None:
+    """The ollama-style public model name in an `/api/pull` body, if any.
+
+    ollama clients (and the Yashigani gateway) send `{"name": "qwen3:1.7b"}`
+    (newer builds `{"model": ...}`); either carries the name. Returns the
+    trimmed name, or None if neither field holds a non-empty string."""
+    for key in ("name", "model"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _resolve_pull_request(
+    body: Mapping[str, Any], catalog: "SignedCatalog | None"
+) -> dict[str, Any]:
+    """Turn an `/api/pull` body into `HuggingFaceAdapter.resolve()` kwargs,
+    accepting BOTH shapes (YSG-RISK-326):
+
+    - explicit engine contract (`repo_id` + pinned `revision` + `filename`) —
+      unchanged, handled by `_translate_pull_body`;
+    - ollama-style name (`{"name": "qwen3:1.7b"}`) — resolved through the
+      signed catalogue to the exact (repo_id, revision, filename, sha256) an
+      admin vetted under that name. The catalogue's sha256 is authoritative
+      (`expected_sha256`), so a name can never be redirected onto other bytes.
+
+    A name-based body with no catalogue configured is refused with a clear
+    error (not a silent fall-through): pulling by name REQUIRES the signed
+    covenant, otherwise a name is just an unverified alias.
+    """
+    if str(body.get("repo_id", "")).strip():
+        return _translate_pull_body(body)
+    name = _pull_name_from_body(body)
+    if name is None:
+        raise ValueError(
+            "/api/pull body carries neither an explicit repo_id nor a model name "
+            "(need repo_id+revision+filename, or name=<catalogued model>)"
+        )
+    if catalog is None:
+        raise ValueError(
+            f"cannot pull by name {name!r}: no signed catalogue is configured, so the name "
+            "cannot be resolved to a verified (repo, revision, filename, sha256) — provide an "
+            "explicit repo_id/revision/filename, or wire a SignedCatalog"
+        )
+    entry = catalog.resolve_by_name(name)  # raises CatalogVerificationError if unknown/expired/revoked
+    return {
+        "repo_id": entry.repo_id,
+        "revision": entry.revision,
+        "filename": entry.filename,
+        # The catalogue digest is the authoritative one for a name-based pull.
+        "expected_sha256": entry.sha256,
+        # Only the JSON boolean `true` accepts the licence (never a truthy string).
+        "licence_accepted": body.get("licence_accepted") is True,
+    }
+
+
 def _build_pull_resolver(
-    env: Mapping[str, str], role: str, blob_store: BlobStore
+    env: Mapping[str, str],
+    role: str,
+    blob_store: BlobStore,
+    catalog: "SignedCatalog | None" = None,
 ) -> "Callable[[dict[str, Any]], ResolvedModel] | None":
     """Wire the `/api/pull` source adapter — shared Linux+Mac, no platform branch (D24).
 
@@ -412,7 +472,7 @@ def _build_pull_resolver(
     adapter = HuggingFaceAdapter(blob_store, HttpxDownloader())
 
     def _resolve(body: dict[str, Any]) -> ResolvedModel:
-        return adapter.resolve(**_translate_pull_body(body))
+        return adapter.resolve(**_resolve_pull_request(body, catalog))
 
     return _resolve
 

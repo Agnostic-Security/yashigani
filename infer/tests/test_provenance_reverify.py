@@ -58,6 +58,7 @@ def _make_signed_entry(private_key, **overrides) -> SignedCatalogEntry:
         "repo_id": "acme/tiny-model",
         "revision": REVISION,
         "filename": "tiny-model.Q4_K_M.gguf",
+        "name": "tiny-model:Q4_K_M",
         "quant": "Q4_K_M",
         "sha256": GOOD_SHA256,
         "lfs_object_id": GOOD_LFS_OBJECT_ID,

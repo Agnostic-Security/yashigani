@@ -155,6 +155,7 @@ def _signed_catalog_with(private_key, public_key, *, sha256: str) -> SignedCatal
         "repo_id": "acme/tiny-model",
         "revision": PINNED_REVISION,
         "filename": "tiny-model.gguf",
+        "name": "tiny-model:Q4_K_M",
         "quant": "Q4_K_M",
         "sha256": sha256,
         "lfs_object_id": "b" * 64,

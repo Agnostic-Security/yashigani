@@ -72,6 +72,7 @@ class ManifestSigner:
         repo_id: str,
         revision: str,
         filename: str,
+        name: str,
         quant: str,
         sha256: str,
         lfs_object_id: str,
@@ -96,6 +97,7 @@ class ManifestSigner:
             repo_id=repo_id,
             revision=revision,
             filename=filename,
+            name=name,
             quant=quant,
             sha256=sha256,
             lfs_object_id=lfs_object_id,
@@ -110,6 +112,7 @@ class ManifestSigner:
             repo_id=repo_id,
             revision=revision,
             filename=filename,
+            name=name,
             quant=quant,
             sha256=sha256,
             lfs_object_id=lfs_object_id,
@@ -184,6 +187,7 @@ def _cli_mint_pull_manifest(args: argparse.Namespace) -> int:
         repo_id=args.repo_id,
         revision=args.revision,
         filename=args.filename,
+        name=args.name,
         quant=args.quant,
         sha256=args.sha256,
         lfs_object_id=args.lfs_object_id,
@@ -210,6 +214,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-id", required=True)
     parser.add_argument("--revision", required=True, help="Pinned commit hash (never a branch/tag)")
     parser.add_argument("--filename", required=True)
+    parser.add_argument("--name", required=True, help="Public pull name, e.g. 'qwen3:1.7b'")
     parser.add_argument("--quant", required=True)
     parser.add_argument("--sha256", required=True, help="Digest MEASURED by Yashigani ingestion, not from HF")
     parser.add_argument("--lfs-object-id", required=True, help="Git-LFS pointer oid, hex, no 'sha256:' prefix")
