@@ -34,22 +34,21 @@ from tests.calibration.secret_detection.corpus import BENIGN, SECRETS
 # the same commit (the ratchet). See module docstring.
 # ---------------------------------------------------------------------------
 
-# Detector (deterministic layer, authoritative floor): strong catch, zero FP.
-BASELINE_DETECTOR_FN = frozenset({
-    "github_finegrained",  # detector has only gh[pousr]_, not github_pat_ (design §5) — closed by shared catalogue
-    "gitlab_pat",          # detector has no glpat- signature — closed by shared catalogue
-})
+# Detector (deterministic layer, authoritative floor): catches all 16, zero FP.
+# Stage 1 shared catalogue (2026-12-22) gave it github_pat_ + glpat-, closing its
+# last two FNs — it is now a superset of the masker on known vendor formats.
+BASELINE_DETECTOR_FN: frozenset[str] = frozenset()
 BASELINE_DETECTOR_FP: frozenset[str] = frozenset()  # detector guards suppress all hex/UUID/MD5/base64 bait
 
-# Masker (ingress redactor): leaky AND over-redacting — the raw 322 symptom.
+# Masker (ingress redactor). Stage 1 shared catalogue (2026-12-22) closed the 5
+# vendor-format FNs it used to have (sk-ant-, ASIA, gho_, ya29., Stripe). The 2
+# that REMAIN are not vendor formats — they are the detector's OWN extra logic
+# (40-char high-entropy base64 via the entropy floor; the labelled `api_key=`
+# assignment, capture-based). The masker gains these only at Stage 2, when the
+# union feeds it the detector's findings.
 BASELINE_MASKER_FN = frozenset({
-    "anthropic_sk_ant",     # masker sk-[alnum]{20,} breaks on the ant- hyphen
-    "aws_secret_key",       # masker has no generic high-entropy/40-base64 rule
-    "aws_temp_key",         # masker AKIA-only, no ASIA
-    "github_classic_gho",   # masker ghp_-only, not gh[pousr]_
-    "google_oauth",         # masker has no ya29. signature
-    "labelled_api_key",     # masker labels only password/pwd, not api_key=
-    "stripe_live",          # masker has no (sk|rk)_live_ signature
+    "aws_secret_key",       # detector-only: high-entropy 40-base64 (entropy heuristic, not a vendor signature)
+    "labelled_api_key",     # detector-only: labelled api_key= assignment (capture-based, detector-specific)
 })
 BASELINE_MASKER_FP = frozenset({
     "git_sha1",   # masker [0-9a-fA-F]{32,64} redacts a 40-hex commit sha
@@ -142,15 +141,17 @@ def test_detector_stays_clean_on_benign() -> None:
     assert clean == len(BENIGN), f"detector flagged benign: {sorted(DETECTOR_FP)}"
 
 
-def test_divergence_is_bidirectional() -> None:
-    """322's core: neither list is a superset. The detector catches formats the
-    masker misses, and the masker catches formats the detector misses — which is
-    why the fix is ONE shared catalogue, not making one authoritative."""
+def test_shared_catalogue_closed_the_vendor_divergence() -> None:
+    """322's root was a BIDIRECTIONAL vendor-format divergence — neither the
+    masker's nor the detector's list was a superset (the masker uniquely had
+    github_pat_/glpat-; the detector uniquely had ASIA/gho_/sk-ant-/ya29./Stripe).
+    Stage 1's shared catalogue closes it: no secret is now caught by the masker
+    but MISSED by the detector, and the only secrets the detector catches that
+    the masker misses are the detector's OWN non-vendor extras (entropy floor +
+    labelled assignment) — which Stage 2's union will hand to the masker."""
     detector_only = {e.id for e in SECRETS if _detector_flags(e.value) and not _masker_redacts(e.value)}
     masker_only = {e.id for e in SECRETS if _masker_redacts(e.value) and not _detector_flags(e.value)}
-    assert detector_only, "expected secrets the detector catches but the masker misses"
-    assert masker_only, "expected secrets the masker catches but the detector misses"
-    # The known §5 cases, pinned so a regression in either direction is visible.
-    assert "github_finegrained" in masker_only
-    assert "gitlab_pat" in masker_only
-    assert "aws_temp_key" in detector_only
+    assert masker_only == set(), (
+        f"masker catches vendor formats the detector misses — catalogue divergence reopened: {sorted(masker_only)}")
+    assert detector_only == {"aws_secret_key", "labelled_api_key"}, (
+        f"detector-only residual changed (expected only the non-vendor extras): {sorted(detector_only)}")

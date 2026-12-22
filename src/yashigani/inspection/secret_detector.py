@@ -127,6 +127,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import unquote
 
+from yashigani.common.secret_signatures import SIGNATURES as _SHARED_SIGNATURES
+
 # ---------------------------------------------------------------------------
 # Tunables (module-level so tests can reference the exact thresholds)
 # ---------------------------------------------------------------------------
@@ -162,32 +164,23 @@ _MAX_GAP_WORDS: int = 3
 # is REPORTED first; any single hit blocks.  These are intentionally specific
 # (vendor prefixes, fixed-width key bodies) so they do not fire on prose.
 
-_KEY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    # AWS access key id — AKIA/ASIA + 16 upper-alnum.
-    ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    # GitHub tokens — ghp_/gho_/ghu_/ghs_/ghr_ + 36+ base62.
-    ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
-    # Slack tokens — xoxb-/xoxa-/xoxp-/xoxr-/xoxs- + body.
-    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    # OpenAI / Anthropic style — sk-, sk-ant-, sk-proj- + 20+.
-    ("sk_token", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b")),
-    # Google API key — AIza + 35.
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    # Google OAuth client/refresh — ya29. prefix.
-    ("google_oauth", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}\b")),
-    # JWT — three dot-separated base64url segments beginning eyJ.
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b")),
-    # PEM private-key header (any algo).
-    ("private_key", re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")),
-    # Stripe live/secret keys.
-    ("stripe_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b")),
+# Vendor key-format signatures now come from the ONE shared catalogue
+# (yashigani.common.secret_signatures.SIGNATURES) so the masker and detector
+# can no longer diverge on known formats (YSG-RISK-322). Importing it here also
+# gives the detector github_pat_ / glpat- it previously lacked. The detector
+# KEEPS its own capture-based labelled_secret on top — group(1) is the value,
+# not a vendor format, so it is detector-specific and stays here.
+_LABELLED_SECRET_RE = re.compile(
     # Generic "AWS_SECRET..." / "secret"/"password"/"token" = <value> assignment
     # where the value is a long high-entropy run.  Anchored on the assignment so
     # it does not fire on prose.  Captures the 40-char AWS secret form that the
     # old regex set missed because the trailing "KEY=" broke a bare token match.
-    ("labelled_secret", re.compile(
-        r"(?i)(?:secret|passwd|password|token|api[_-]?key|access[_-]?key)"
-        r"[\"'\s]{0,4}[:=][\"'\s]{0,4}([A-Za-z0-9/+_=-]{16,})")),
+    r"(?i)(?:secret|passwd|password|token|api[_-]?key|access[_-]?key)"
+    r"[\"'\s]{0,4}[:=][\"'\s]{0,4}([A-Za-z0-9/+_=-]{16,})")
+
+_KEY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    *_SHARED_SIGNATURES,
+    ("labelled_secret", _LABELLED_SECRET_RE),
 ]
 
 # AWS secret access keys are EXACTLY 40 chars of base64 alphabet.  We treat a

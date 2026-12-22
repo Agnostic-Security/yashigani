@@ -21,6 +21,7 @@ from typing import Any
 
 from yashigani.audit.schema import AuditEvent
 from yashigani.common.credential_fingerprint import credential_fingerprint
+from yashigani.common.secret_signatures import SIGNATURES as _SHARED_SIGNATURES
 
 # ---------------------------------------------------------------------------
 # Immutable floor — these event types are ALWAYS masked regardless of config
@@ -156,53 +157,45 @@ def _fingerprint_password(match: re.Match) -> str:
 # Regex patterns — compiled once at module import
 # ---------------------------------------------------------------------------
 
-_PATTERNS: list[tuple[re.Pattern, Any]] = [
-    # JWT  (three base64url segments) — whole match is the secret.
-    (re.compile(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'),
-     _fingerprint_whole_match),
+# The masker keeps its OWN structural patterns (capture a sub-group: Bearer /
+# Basic scheme, labelled-password) and its generic-hex heuristic. The VENDOR
+# key-format signatures come from the ONE shared catalogue
+# (yashigani.common.secret_signatures) — the same source the deterministic
+# detector uses — so the masker and detector can no longer diverge on known
+# formats (YSG-RISK-322). Importing it also gives the masker ASIA / gh[pousr]_
+# (non-ghp) / sk-ant- / ya29. / Stripe that it previously missed.
+_STRUCTURAL_PATTERNS: list[tuple[re.Pattern, Any]] = [
     # Bearer token in header/string — fingerprint the token, keep the scheme.
     (re.compile(r'Bearer\s+([A-Za-z0-9\-._~+/]+=*)', re.IGNORECASE),
      _fingerprint_bearer),
     # LAURA-V50-003(a): labelled plain-password disclosure — "password is X",
     # "password: X", "pwd=X". Plain passwords don't match any vendor-format
-    # pattern below (not hex, no known key prefix), so they previously leaked
-    # in cleartext into forensically-captured audit content. Keeps the label
-    # (attack structure) but drops the value, replacing it with its
-    # fingerprint (2026-07-26 credential-logging standard).
+    # pattern, so they previously leaked in cleartext into forensically-captured
+    # audit content. Keeps the label (attack structure) but drops the value,
+    # replacing it with its fingerprint (2026-07-26 credential-logging standard).
     (re.compile(r'(?i)\b(password|passwd|pwd)\b\s*(?:is\s+|[:=]\s*)[\'"]?([^\s\'",;]+)'),
      _fingerprint_password),
-    # OpenAI / Anthropic / generic sk- keys — whole match is the secret.
-    (re.compile(r'sk-[A-Za-z0-9]{20,}'),
-     _fingerprint_whole_match),
-    # GitHub personal access token — whole match is the secret.
-    (re.compile(r'ghp_[A-Za-z0-9]{36}'),
-     _fingerprint_whole_match),
-    # GitHub fine-grained PAT — sibling of ghp_, was also missed (YSG-RISK-322).
-    (re.compile(r'github_pat_[A-Za-z0-9_]{22,}'),
-     _fingerprint_whole_match),
-    # Slack tokens (bot/user/app/refresh) — YSG-RISK-322: secret_detector flagged
-    # these but the masker missed them, so they forwarded unmasked on CLEAN/PASS.
-    (re.compile(r'xox[baprs]-[A-Za-z0-9-]{10,}'),
-     _fingerprint_whole_match),
-    # Google API key — YSG-RISK-322: same measured masker/detector gap.
-    (re.compile(r'AIza[0-9A-Za-z_-]{35}'),
-     _fingerprint_whole_match),
-    # GitLab PAT — whole match is the secret.
-    (re.compile(r'glpat-[A-Za-z0-9\-]{20,}'),
-     _fingerprint_whole_match),
-    # AWS access key ID — whole match is the secret.
-    (re.compile(r'AKIA[0-9A-Z]{16}'),
-     _fingerprint_whole_match),
-    # 32–64 char hex strings (generic secret) — whole match is the secret.
-    (re.compile(r'\b[0-9a-fA-F]{32,64}\b'),
-     _fingerprint_whole_match),
-    # PEM private key header — whole match is the secret marker.
-    (re.compile(r'-----BEGIN [A-Z ]+PRIVATE KEY-----'),
-     _fingerprint_whole_match),
     # Basic auth header — fingerprint the credential, keep the scheme.
     (re.compile(r'Basic\s+([A-Za-z0-9+/=]{8,})', re.IGNORECASE),
      _fingerprint_basic),
 ]
+
+# Shared vendor key-format signatures — for every one, group(0) IS the secret.
+_VENDOR_PATTERNS: list[tuple[re.Pattern, Any]] = [
+    (pattern, _fingerprint_whole_match) for _name, pattern in _SHARED_SIGNATURES
+]
+
+# Masker-specific generic 32–64 char hex heuristic — kept as defence-in-depth.
+# (It is also the source of the known masker false-positives on hashes/UUIDs,
+# tracked in YSG-RISK-322; the Stage-2 union will replace it with the detector's
+# entropy-guarded generic detection, which the calibration gate shows is FP-free.)
+_GENERIC_PATTERNS: list[tuple[re.Pattern, Any]] = [
+    (re.compile(r'\b[0-9a-fA-F]{32,64}\b'), _fingerprint_whole_match),
+]
+
+_PATTERNS: list[tuple[re.Pattern, Any]] = (
+    _STRUCTURAL_PATTERNS + _VENDOR_PATTERNS + _GENERIC_PATTERNS
+)
 
 
 class CredentialMasker:
