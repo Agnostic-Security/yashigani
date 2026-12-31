@@ -1,0 +1,5 @@
+{"status":"pulling manifest"}
+{"status":"pulling 365c0bd3c000","digest":"sha256:365c0bd3c000a25d28ddbf732fe1c6add414de7275464c4e4d1c3b5fcb5d8ad1","total":4661211424,"completed":1048576}
+{"status":"verifying sha256 digest"}
+{"status":"writing manifest"}
+{"status":"success"}

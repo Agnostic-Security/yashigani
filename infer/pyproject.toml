@@ -56,6 +56,10 @@ asyncio_mode = "auto"
 # so pytest can import it directly for round-trip tests; it does not change
 # what gets built/installed.
 pythonpath = ["scripts"]
+markers = [
+    "linux: wire/golden test leg fed Linux-container supervisor inputs (no platform branching in product code, D24)",
+    "darwin: wire/golden test leg fed macOS host-native (Metal) supervisor inputs; runs on every host, needs no GPU",
+]
 
 [tool.coverage.run]
 source = ["kuroshio"]

@@ -1,0 +1,1 @@
+{"models":[{"name":"llama3:8b","model":"llama3:8b","size":4661224676,"digest":"365c0bd3c000a25d28ddbf732fe1c6add414de7275464c4e4d1c3b5fcb5d8ad1","details":{"parent_model":"","format":"gguf","family":"llama","families":["llama"],"parameter_size":"8.0B","quantization_level":"Q4_K_M"},"expires_at":"2026-12-31T10:05:00.000000Z","size_vram":4661224676}]}
