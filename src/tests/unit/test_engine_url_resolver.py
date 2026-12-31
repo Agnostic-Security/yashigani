@@ -64,13 +64,13 @@ def test_deprecated_names_still_honoured(monkeypatch: pytest.MonkeyPatch, name: 
 
 
 def test_new_name_wins_over_deprecated(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("YASHIGANI_OLLAMA_URL", "https://old/x")
-    monkeypatch.setenv("KUROSHIO_BASE_URL", "https://new/y")
-    assert resolve_engine_url() == "https://new/y"
+    monkeypatch.setenv("YASHIGANI_OLLAMA_URL", "https://caddy:11435/ollama")
+    monkeypatch.setenv("KUROSHIO_BASE_URL", "https://caddy:11436/kuroshio")
+    assert resolve_engine_url() == "https://caddy:11436/kuroshio"
 
 
 def test_deprecated_use_warns(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    monkeypatch.setenv("OLLAMA_BASE_URL", "https://x/y")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://caddy:11435/ollama")
     with caplog.at_level("WARNING"):
         resolve_engine_url()
     assert "deprecated" in caplog.text.lower()
@@ -79,16 +79,16 @@ def test_deprecated_use_warns(monkeypatch: pytest.MonkeyPatch, caplog: pytest.Lo
 # --- renaming must not also change behaviour -------------------------------
 
 
-def test_unset_default_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A rename that silently moves the unset-default is two changes in one
-    commit, and the second is invisible."""
-    assert resolve_engine_url() == DEFAULT_ENGINE_URL == "http://ollama:11434"
+def test_unset_default_is_the_caddy_front(monkeypatch: pytest.MonkeyPatch) -> None:
+    """C.4/V-6: the unset-default moved from the raw `http://ollama:11434` (a
+    Caddy bypass) to the Caddy front. It must stay a sanctioned URL."""
+    assert resolve_engine_url() == DEFAULT_ENGINE_URL == "https://caddy:11435/ollama"
 
 
 def test_blank_is_treated_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KUROSHIO_BASE_URL", "   ")
-    monkeypatch.setenv("OLLAMA_BASE_URL", "https://real/z")
-    assert resolve_engine_url() == "https://real/z"
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://caddy:11435/ollama/z")
+    assert resolve_engine_url() == "https://caddy:11435/ollama/z"
 
 
 def test_trailing_slash_normalised(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -27,7 +27,8 @@ pdb:
 env:
   upstreamUrl: ""
   opaUrl: "https://yashigani-policy:8181"
-  ollamaUrl: "http://ollama:11434"
+  # V-6: Caddy front only — a raw engine URL is refused by resolve_engine_url().
+  ollamaUrl: "https://yashigani-caddy-mesh:11435/ollama"
   redisHost: "redis"
   redisPort: "6379"
   agentRoutingEnabled: "true"

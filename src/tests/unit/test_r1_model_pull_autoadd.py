@@ -48,6 +48,21 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _plain_engine_client(monkeypatch):
+    """C.4 / V-6: the engine URL now defaults to the Caddy front (https), which
+    would build the mesh-mTLS client and need service identity. These tests mock
+    ``httpx.AsyncClient`` and exercise route logic, not the mesh handshake, so
+    construct the plain client directly at unit level (bypassing the mesh factory)
+    instead of loosening the resolver guard."""
+    import httpx as httpx_mod
+
+    monkeypatch.setattr(
+        "yashigani.inspection._ollama_transport.ollama_async_client",
+        lambda base_url, timeout=30.0: httpx_mod.AsyncClient(timeout=timeout),
+    )
+
+
 class TestModelNameToAlias:
     def test_simple_name_no_tag(self):
         assert _model_name_to_alias("llama3") == "llama3"
