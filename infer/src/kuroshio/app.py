@@ -48,7 +48,7 @@ from kuroshio.shim.pull import iter_pull_progress
 from kuroshio.shim.show import synthesize_show
 from kuroshio.shim.tags import synthesize_tags
 from kuroshio.supervisor.supervisor import LoadConfig, ResourceLimitExceeded, Supervisor
-from kuroshio.upstream import UpstreamClient
+from kuroshio.upstream import UpstreamClient, uds_base_url
 
 
 async def _idle_sweep_loop(supervisor: Supervisor, interval_seconds: float) -> None:
@@ -149,8 +149,11 @@ def create_app(
     app.state.upstream = upstream
     load_config = default_load_config or LoadConfig()
 
-    def _base_url(port: int) -> str:
-        return f"http://127.0.0.1:{port}"
+    def _base_url(instance: Any) -> str:
+        # C.4 inner hop: a socket-bound llama-server is addressed by path, not port.
+        if getattr(instance, "socket_path", None):
+            return uds_base_url(instance.socket_path)
+        return f"http://127.0.0.1:{instance.port}"
 
     def _require_model(name: str) -> ResolvedModel:
         if not name:
@@ -312,7 +315,7 @@ def create_app(
 
         if not want_stream:
             try:
-                llama_response = await upstream.request_json(f"{_base_url(instance.port)}/completion", llama_request)
+                llama_response = await upstream.request_json(f"{_base_url(instance)}/completion", llama_request)
             finally:
                 supervisor.release_request_slot(model.sha256)
             inspected = output_inspection_hook(llama_response)
@@ -321,7 +324,7 @@ def create_app(
 
         async def event_stream() -> AsyncIterator[bytes]:
             try:
-                async for raw_line in upstream.stream_lines(f"{_base_url(instance.port)}/completion", llama_request):
+                async for raw_line in upstream.stream_lines(f"{_base_url(instance)}/completion", llama_request):
                     parsed = parse_sse_line(raw_line)
                     if not isinstance(parsed, dict):
                         continue  # blank separator or terminal [DONE] — no event on this line
@@ -355,7 +358,7 @@ def create_app(
 
         if not want_stream:
             try:
-                llama_response = await upstream.request_json(f"{_base_url(instance.port)}/completion", llama_request)
+                llama_response = await upstream.request_json(f"{_base_url(instance)}/completion", llama_request)
             finally:
                 supervisor.release_request_slot(model.sha256)
             inspected = output_inspection_hook(llama_response)
@@ -364,7 +367,7 @@ def create_app(
 
         async def event_stream() -> AsyncIterator[bytes]:
             try:
-                async for raw_line in upstream.stream_lines(f"{_base_url(instance.port)}/completion", llama_request):
+                async for raw_line in upstream.stream_lines(f"{_base_url(instance)}/completion", llama_request):
                     parsed = parse_sse_line(raw_line)
                     if not isinstance(parsed, dict):
                         continue  # blank separator or terminal [DONE] — no event on this line
@@ -388,7 +391,7 @@ def create_app(
 
         _acquire_slot_or_429(model.sha256)
         try:
-            llama_response = await upstream.request_json(f"{_base_url(instance.port)}/embedding", llama_request)
+            llama_response = await upstream.request_json(f"{_base_url(instance)}/embedding", llama_request)
         finally:
             supervisor.release_request_slot(model.sha256)
         supervisor.touch(model.sha256)
@@ -412,7 +415,7 @@ def create_app(
 
         _acquire_slot_or_429(model.sha256)
         try:
-            llama_response = await upstream.request_json(f"{_base_url(instance.port)}/embedding", llama_request)
+            llama_response = await upstream.request_json(f"{_base_url(instance)}/embedding", llama_request)
         finally:
             supervisor.release_request_slot(model.sha256)
         supervisor.touch(model.sha256)
@@ -520,9 +523,15 @@ def create_app(
         # Checked post-normalisation rather than by scanning for "..": the
         # encoded forms above are exactly why a substring check on the raw path
         # is the wrong test. Normalise first, then verify containment.
-        _base = _base_url(instance.port)
-        target_url = str(httpx.URL(f"{_base}/v1/{path}"))
-        if not target_url.startswith(f"{_base}/v1/"):
+        #
+        # The containment check runs against a fixed dummy http origin so it is
+        # identical for TCP and UDS (`http+unix://`) instances; the normalised
+        # path is then re-attached to the real base.
+        _guard_origin = "http://guard.invalid"
+        _guard_url = str(httpx.URL(f"{_guard_origin}/v1/{path}"))
+        _base = _base_url(instance)
+        target_url = _base + _guard_url[len(_guard_origin):]
+        if not _guard_url.startswith(f"{_guard_origin}/v1/"):
             raise HTTPException(
                 status_code=400,
                 detail="invalid path: the v1 passthrough may not address anything outside /v1/",
