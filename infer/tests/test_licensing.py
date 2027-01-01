@@ -165,7 +165,7 @@ def test_pull_stream_emits_licence_alert_when_no_licence_declared() -> None:
 def test_pull_stream_stays_quiet_for_commercial_free_licence() -> None:
     events = _pull_statuses({"name": "x", "license": "apache-2.0"})
     assert not any(e["status"] == "licence alert" for e in events)
-    assert [e["status"] for e in events] == [
+    assert [e["status"] for e in events if e["status"] == "pulling manifest" or not e["status"].startswith("pulling ")] == [
         "pulling manifest",
         "verifying sha256 digest",
         "writing manifest",

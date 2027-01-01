@@ -55,7 +55,13 @@ def test_iter_pull_progress_success_sequence() -> None:
     resolved = _fake_resolved_model()
     lines = list(iter_pull_progress(lambda: resolved))
     statuses = [json.loads(line)["status"] for line in lines]
-    assert statuses == ["pulling manifest", "verifying sha256 digest", "writing manifest", "success"]
+    assert statuses == [
+        "pulling manifest",
+        "pulling " + "a" * 12,
+        "verifying sha256 digest",
+        "writing manifest",
+        "success",
+    ]
     assert json.loads(lines[-1])["digest"] == "a" * 64
 
 

@@ -55,6 +55,19 @@ def capabilities_list(model: ResolvedModel) -> list[str]:
     return ["completion"]
 
 
+def _int_meta(model: ResolvedModel, key: str) -> int:
+    value = model.metadata.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _tags_extra_details(model: ResolvedModel) -> dict[str, int]:
+    """`/api/tags` (only) details carry `context_length` + `embedding_length`."""
+    return {
+        "context_length": _int_meta(model, "context_length"),
+        "embedding_length": _int_meta(model, "embedding_length"),
+    }
+
+
 def synthesize_tag_entry(model: ResolvedModel) -> dict[str, Any]:
     """Build one `/api/tags` `models[]` entry from a single ResolvedModel."""
     name = display_name(model)
@@ -64,7 +77,7 @@ def synthesize_tag_entry(model: ResolvedModel) -> dict[str, Any]:
         "modified_at": model.provenance.recorded_at.isoformat(),
         "size": blob_size(model),
         "digest": model.sha256,
-        "details": details_dict(model),
+        "details": {**details_dict(model), **_tags_extra_details(model)},
         "capabilities": capabilities_list(model),
     }
 

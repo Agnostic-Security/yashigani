@@ -16,7 +16,7 @@ backend), so callers pass 0 until real telemetry is wired.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from kuroshio.models import ResolvedModel
@@ -33,6 +33,18 @@ class PsRow:
     expires_at: datetime | None = None
 
 
+# ollama's default keep-alive; used when the caller supplies no expiry so
+# `expires_at` is always an RFC3339 string like ollama's.
+_DEFAULT_KEEP_ALIVE = timedelta(minutes=5)
+
+
+def _expires_at(row: PsRow) -> str:
+    when = row.expires_at or (datetime.now(timezone.utc) + _DEFAULT_KEEP_ALIVE)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.isoformat()
+
+
 def _ps_entry(row: PsRow) -> dict[str, Any]:
     name = display_name(row.model)
     return {
@@ -41,7 +53,7 @@ def _ps_entry(row: PsRow) -> dict[str, Any]:
         "size": blob_size(row.model),
         "digest": row.model.sha256,
         "details": details_dict(row.model),
-        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "expires_at": _expires_at(row),
         "size_vram": row.vram_bytes,
         "num_gpu": row.n_gpu_layers,
     }
