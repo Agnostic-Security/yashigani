@@ -26,47 +26,48 @@ def _embed_resp(*args, **kwargs):  # noqa: ANN002,ANN003,ANN202
 
 
 def test_embed_request_accepts_a_string_input() -> None:
-    assert translate_embeddings_request({"model": "m", "input": "hello"}) == {"content": "hello"}
+    assert translate_embeddings_request({"model": "m", "input": "hello"}) == {"model": "m", "input": "hello"}
 
 
 def test_embed_request_accepts_a_list_input() -> None:
     assert translate_embeddings_request({"model": "m", "input": ["a", "b"]}) == {
-        "content": ["a", "b"]
+        "model": "m", "input": ["a", "b"]
+    }
+
+
+def _oai(*vecs: list[float], tokens: int = 1) -> dict:
+    return {
+        "data": [{"embedding": v, "index": i, "object": "embedding"} for i, v in enumerate(vecs)],
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
     }
 
 
 def test_embed_response_is_always_plural_even_for_one_vector() -> None:
-    """The caller reads resp_json["embeddings"]; the singular shape sends it
-    down its legacy-fallback branch for no reason."""
-    out = _embed_resp({"embedding": [0.1, 0.2]}, model="m")
+    out = _embed_resp(_oai([0.1, 0.2]), model="m")
     assert out["embeddings"] == [[0.1, 0.2]] and out["model"] == "m"
 
 
-def test_embed_response_batches_a_list_from_llama_server() -> None:
-    out = _embed_resp(
-        [{"embedding": [1.0]}, {"embedding": [2.0]}, {"embedding": [3.0]}], model="m"
-    )
+def test_embed_response_batches_multiple_inputs() -> None:
+    out = _embed_resp(_oai([1.0], [2.0], [3.0]), model="m")
     assert out["embeddings"] == [[1.0], [2.0], [3.0]]
 
 
-def test_embed_response_passes_through_an_already_plural_body() -> None:
-    out = _embed_resp({"embeddings": [[1.0], [2.0]]}, model="m")
-    assert out["embeddings"] == [[1.0], [2.0]]
-
-
 def test_embed_response_echoes_the_requested_model_name() -> None:
-    """The caller does resp_json.get("model", selected_model) — echo it back."""
-    assert _embed_resp({"embedding": []}, model="qwen2.5:1.5b")["model"] == (
-        "qwen2.5:1.5b"
-    )
+    assert _embed_resp(_oai([]), model="qwen2.5:1.5b")["model"] == "qwen2.5:1.5b"
 
 
 def test_embed_response_never_returns_the_singular_key() -> None:
-    for body in ({"embedding": [1.0]}, [{"embedding": [1.0]}], {"embeddings": [[1.0]]}):
-        out = _embed_resp(body, model="m")
-        assert "embedding" not in out
-        assert isinstance(out["embeddings"], list)
-        assert all(isinstance(v, list) for v in out["embeddings"])
+    out = _embed_resp(_oai([1.0]), model="m")
+    assert "embedding" not in out
+
+
+def test_embed_response_rejects_nested_native_shape() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        _embed_resp({"data": [{"embedding": [[1.0]], "index": 0}]}, model="m")
+    with pytest.raises(ValueError):
+        _embed_resp([{"index": 0, "embedding": [[1.0]]}], model="m")
 
 
 def test_api_embed_route_is_registered() -> None:

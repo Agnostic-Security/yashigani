@@ -333,7 +333,7 @@ def test_ps_expires_at_is_string(tmp_blob_store, model, leg) -> None:
 # ------------------------------------------------- /api/embed + /api/embeddings --
 
 
-_EMB = {"embedding": [0.1, 0.2, 0.3]}
+_EMB = {"data": [{"embedding": [0.1, 0.2, 0.3], "index": 0, "object": "embedding"}], "usage": {"prompt_tokens": 8, "total_tokens": 8}}
 
 
 def test_embed_wire(tmp_blob_store, model, leg) -> None:

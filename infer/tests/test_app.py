@@ -259,14 +259,32 @@ def test_api_chat_returns_429_when_concurrency_ceiling_already_reached(
 
 
 def test_api_embeddings_translates_and_calls_upstream(tmp_blob_store: BlobStore, ingested_model: ResolvedModel) -> None:
-    app, supervisor, upstream = _build_app(tmp_blob_store, json_response={"embedding": [0.1, 0.2]})
+    app, supervisor, upstream = _build_app(tmp_blob_store, json_response={"data": [{"embedding": [0.1, 0.2], "index": 0}], "usage": {"prompt_tokens": 1}})
     client = TestClient(app)
 
     resp = client.post("/api/embeddings", json={"model": "llama3:8b", "prompt": "hello"})
     assert resp.status_code == 200
     assert resp.json() == {"embedding": [0.1, 0.2]}
-    assert upstream.requested_bodies[0] == {"content": "hello"}
+    assert upstream.requested_bodies[0] == {"model": "llama3:8b", "input": "hello"}
     assert supervisor.inflight_count(ingested_model.sha256) == 0
+
+
+def test_api_embed_posts_to_v1_embeddings_and_returns_flat_vectors(
+    tmp_blob_store: BlobStore, ingested_model: ResolvedModel
+) -> None:
+    """YSG-RISK-334: real b10976-shaped batch through the route."""
+    import json
+    from pathlib import Path
+
+    real = json.loads((Path(__file__).parent / "fixtures/llama-b10976/oai_embeddings.json").read_text())
+    real["data"].append({**real["data"][0], "index": 1})
+    real["usage"] = {"prompt_tokens": 5, "total_tokens": 5}
+    app, _sup, upstream = _build_app(tmp_blob_store, json_response=real)
+    body = TestClient(app).post("/api/embed", json={"model": "llama3:8b", "input": ["a", "b"]}).json()
+    assert len(body["embeddings"]) == 2 and isinstance(body["embeddings"][0][0], float)
+    assert body["prompt_eval_count"] == 5
+    assert upstream.requested_urls[-1].endswith("/v1/embeddings")
+    assert upstream.requested_bodies[-1] == {"model": "llama3:8b", "input": ["a", "b"]}
 
 
 def test_api_pull_returns_501_without_a_configured_resolver(tmp_blob_store: BlobStore) -> None:
