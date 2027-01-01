@@ -56,14 +56,27 @@ class HttpReadinessProbe:
         self._poll_interval_seconds = poll_interval_seconds
         self._host = host
 
-    def wait_until_ready(self, port: int) -> None:
+    def wait_until_ready(self, port: int, *, socket_path: str | None = None) -> None:
         import httpx
 
-        url = f"http://{self._host}:{port}/health"
+        # Inner-hop UDS mode (C.4): poll over the socket, same fail-closed deadline.
+        if socket_path is not None:
+            url = "http://llama-uds/health"
+            target = socket_path
+        else:
+            url = f"http://{self._host}:{port}/health"
+            target = f"port {port}"
         deadline = time.monotonic() + self._timeout_seconds
         while True:
             try:
-                resp = httpx.get(url, timeout=self._poll_interval_seconds)
+                if socket_path is not None:
+                    # Fresh transport per poll: the context manager closes it.
+                    with httpx.Client(
+                        transport=httpx.HTTPTransport(uds=socket_path), timeout=self._poll_interval_seconds
+                    ) as c:
+                        resp = c.get(url)
+                else:
+                    resp = httpx.get(url, timeout=self._poll_interval_seconds)
                 if resp.status_code == 200:
                     return
             except httpx.HTTPError:
@@ -72,7 +85,7 @@ class HttpReadinessProbe:
                 pass
             if time.monotonic() >= deadline:
                 raise BackendNotReadyError(
-                    f"llama-server on port {port} did not report ready at {url} within {self._timeout_seconds}s"
+                    f"llama-server on {target} did not report ready at {url} within {self._timeout_seconds}s"
                 )
             time.sleep(self._poll_interval_seconds)
 

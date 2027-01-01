@@ -37,10 +37,12 @@ import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import uuid
 from pathlib import Path
 from typing import Callable, Protocol
 
 from kuroshio.models import ResolvedModel
+from kuroshio.transport import ensure_private_dir
 from kuroshio.supervisor.process import (
     build_child_env,
     DeviceProbe,
@@ -94,7 +96,7 @@ class ReadinessProbe(Protocol):
     concrete HTTP implementation; this Protocol only defines the calling
     contract so the supervisor's dependency graph stays minimal."""
 
-    def wait_until_ready(self, port: int) -> None: ...
+    def wait_until_ready(self, port: int, *, socket_path: str | None = None) -> None: ...
 
 
 class SupervisorError(Exception):
@@ -241,6 +243,18 @@ class ModelInstance:
     load_config: LoadConfig
     loaded_at: datetime
     last_used_at: datetime
+    #: Inner-hop UNIX socket (C.4). When set, `port` is 0 and meaningless.
+    socket_path: str | None = None
+
+
+def _unlink_quiet(path: str | None) -> None:
+    """Remove a (possibly already gone) inner-hop socket file."""
+    if path is None:
+        return
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 def _default_clock() -> datetime:
@@ -262,7 +276,12 @@ class Supervisor:
         readiness_probe: ReadinessProbe | None = None,
         device_probe: DeviceProbe | None = None,
         binary_verifier: BinaryVerifier | None = None,
+        socket_dir: Path | None = None,
     ) -> None:
+        # socket_dir: when set, every llama-server binds a UNIX socket inside this
+        # 0700 directory instead of a loopback TCP port (C.4 inner hop). Config,
+        # not a platform fork (D24).
+        self._socket_dir = socket_dir
         self._runner = process_runner
         self._binary = llama_server_binary
         self._idle_unload_seconds = idle_unload_seconds
@@ -362,14 +381,22 @@ class Supervisor:
     def get_instance(self, sha256: str) -> ModelInstance | None:
         return self._instances.get(sha256)
 
-    def build_args(self, resolved_model: ResolvedModel, load_config: LoadConfig, port: int) -> list[str]:
-        args: list[str] = ["--model", str(resolved_model.blob_path), "--port", str(port)]
+    def build_args(
+        self,
+        resolved_model: ResolvedModel,
+        load_config: LoadConfig,
+        port: int,
+        socket_path: str | None = None,
+    ) -> list[str]:
+        args: list[str] = ["--model", str(resolved_model.blob_path)]
+        if socket_path is None:
+            args += ["--port", str(port)]
         # Red-Council (6.0 Mac): llama-server DEFAULTS enable the Web UI and bind
         # is operator-controlled. The gateway is the ONLY client, so strip the UI
         # (attack surface we never use) and pin loopback. Flags verified present in
-        # the pinned b10976 build via --help. (`--host` natively accepts a UNIX
-        # socket path ending in .sock — the C.4 UDS transport will set it here.)
-        args += ["--host", "127.0.0.1", "--no-webui"]
+        # the pinned b10976 build via --help. `--host` natively accepts a UNIX
+        # socket path ending in .sock (C.4 inner hop): no TCP listener exists at all.
+        args += ["--host", socket_path if socket_path is not None else "127.0.0.1", "--no-webui"]
         if load_config.n_gpu_layers is not None:
             args += ["--n-gpu-layers", str(load_config.n_gpu_layers)]
         for rule in load_config.override_tensor:
@@ -514,8 +541,14 @@ class Supervisor:
             return existing
 
         self._evict_if_over_capacity()
-        port = self._port_allocator()
-        args = self.build_args(resolved_model, load_config, port)
+        socket_path: str | None = None
+        if self._socket_dir is not None:
+            ensure_private_dir(self._socket_dir)
+            socket_path = str(self._socket_dir / f"llama-{resolved_model.sha256[:12]}-{uuid.uuid4().hex[:8]}.sock")
+            port = 0
+        else:
+            port = self._port_allocator()
+        args = self.build_args(resolved_model, load_config, port, socket_path)
         # Serve-time binary verification (TOCTOU): verify the on-disk binary
         # immediately before exec, fail-closed. The fetch-time attestation
         # only covered the bytes as fetched.
@@ -524,13 +557,27 @@ class Supervisor:
         handle = self._runner.spawn(binary=self._binary, args=args, env=build_child_env(os.environ))
         if self._readiness_probe is not None:
             try:
-                self._readiness_probe.wait_until_ready(port)
+                if socket_path is not None:
+                    self._readiness_probe.wait_until_ready(port, socket_path=socket_path)
+                else:
+                    self._readiness_probe.wait_until_ready(port)
             except BackendNotReadyError:
                 # Fail closed: terminate the spawned-but-never-ready process and
                 # record nothing, so the model is not treated as resident and
                 # nothing is leaked. The caller sees the raised error.
                 handle.terminate()
+                _unlink_quiet(socket_path)
                 raise
+        if socket_path is not None:
+            # llama-server created the socket under the child's umask; the 0700
+            # directory already blocks other UIDs, this makes the socket itself
+            # owner-only too. Fail closed if it cannot be restricted.
+            try:
+                os.chmod(socket_path, 0o600)
+            except OSError as exc:
+                handle.terminate()
+                _unlink_quiet(socket_path)
+                raise BackendNotReadyError(f"cannot restrict inner socket {socket_path}: {exc}") from exc
         now = self._clock()
         instance = ModelInstance(
             sha256=resolved_model.sha256,
@@ -539,6 +586,7 @@ class Supervisor:
             load_config=load_config,
             loaded_at=now,
             last_used_at=now,
+            socket_path=socket_path,
         )
         self._instances[resolved_model.sha256] = instance
         return instance
@@ -555,6 +603,7 @@ class Supervisor:
         if instance is None:
             return False
         instance.handle.terminate()
+        _unlink_quiet(instance.socket_path)
         return True
 
     def idle_unload_sweep(self) -> list[str]:

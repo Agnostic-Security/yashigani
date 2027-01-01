@@ -26,10 +26,14 @@ Scheme rule (keeps dev/test behaviour byte-compatible):
     holds.  (Per-MCP instance-leaf fronts are different: their SANs are
     loopback-only and are verified by SPIFFE URI/trust — see SYNTHESIS.md
     Issue-2 caveat.  Those fronts are NOT dialled through this module.)
+  * ``unix:///abs/path.sock[/route]`` → :func:`yashigani.pki.client.internal_httpx_uds_sync_client`
+    (Stage C.4: the same mesh leaf + internal CA, mTLS over a UNIX socket).
   * ``http://...``  → plain ``httpx`` client (legacy single-bridge / unit-test
     path — no mesh certs exist there).
 
 Fail-closed: no ``verify=False`` path exists here and none may be added.
+:func:`resolve_engine_url` additionally REFUSES any engine URL that is not the
+Caddy front or a ``unix://`` socket URL (V-6 guard, :func:`validate_engine_url`).
 """
 from __future__ import annotations
 
@@ -64,10 +68,62 @@ _ENGINE_URL_ENV_PRECEDENCE = (
 )
 _DEPRECATED_ENGINE_URL_ENVS = frozenset({"YASHIGANI_OLLAMA_URL", "OLLAMA_BASE_URL"})
 
-# Unset-default is deliberately UNCHANGED. Renaming variables must not also
-# change behaviour for a deployment that sets none of them — that would be two
-# changes wearing one commit, and the second would be silent.
-DEFAULT_ENGINE_URL = "http://ollama:11434"
+# Unset-default: the Caddy mesh front. It used to be the raw
+# ``http://ollama:11434`` — a URL that reaches the engine PAST the Caddy auth
+# perimeter (V-6). That host no longer exists on the mesh anyway (the engine is
+# reachable only through the front), so the old default was dead AND a bypass.
+DEFAULT_ENGINE_URL = "https://caddy:11435/ollama"
+
+# --- V-6 guard (Stage C.4, Tiago 2026-12-18) ----------------------------------
+# The engine is reachable ONLY through the Caddy front (the auth perimeter) or a
+# mTLS UNIX socket. A raw engine URL (http://, a bare engine host, a loopback
+# port) skips Caddy/OPA entirely, so the resolver REFUSES it. Fail-closed; there
+# is deliberately NO opt-out flag.
+_CADDY_FRONT_HOSTS = frozenset({"caddy", "yashigani-caddy-mesh"})  # compose / helm service names
+_CADDY_FRONT_PORTS = frozenset({11435, 11436})  # ollama-front / kuroshio-front mesh listeners
+_CADDY_FRONT_PREFIXES = ("/ollama", "/kuroshio")
+
+
+class EngineUrlError(RuntimeError):
+    """The configured engine URL would reach the engine without Caddy's auth front."""
+
+
+def validate_engine_url(url: str) -> str:
+    """Return *url* unchanged if it is a sanctioned engine URL, else raise.
+
+    Sanctioned: ``unix:///abs/path.sock[/route]`` (mTLS over UDS), or
+    ``https://<caddy-front-host>:<11435|11436>/<ollama|kuroshio>[/...]``.
+    """
+    from urllib.parse import urlsplit  # noqa: PLC0415
+
+    cleaned = url.strip()
+    if cleaned.lower().startswith("unix:"):
+        from yashigani.pki.client import split_unix_url  # noqa: PLC0415
+        try:
+            split_unix_url(cleaned)
+        except ValueError as exc:
+            raise EngineUrlError(f"engine URL rejected: {exc}") from exc
+        return cleaned
+    try:
+        parts = urlsplit(cleaned)
+        port = parts.port
+    except ValueError as exc:
+        raise EngineUrlError(f"engine URL rejected: unparseable {cleaned!r}") from exc
+    path = parts.path.rstrip("/")
+    ok = (
+        parts.scheme == "https"
+        and (parts.hostname or "").lower() in _CADDY_FRONT_HOSTS
+        and port in _CADDY_FRONT_PORTS
+        and not parts.username
+        and any(path == p or path.startswith(p + "/") for p in _CADDY_FRONT_PREFIXES)
+    )
+    if not ok:
+        raise EngineUrlError(
+            f"engine URL rejected (V-6): {cleaned!r} does not go through the Caddy front "
+            f"(https://<caddy>:{sorted(_CADDY_FRONT_PORTS)}/<ollama|kuroshio>) and is not a unix:// socket URL. "
+            "A raw engine URL would bypass Caddy's auth perimeter; there is no override."
+        )
+    return cleaned
 
 
 # --- single pivot for the engine MODEL ---------------------------------------
@@ -127,8 +183,8 @@ def resolve_engine_url(default: str = DEFAULT_ENGINE_URL) -> str:
                     "The old name still works and will continue to.",
                     name,
                 )
-            return value.strip().rstrip("/")
-    return default
+            return validate_engine_url(value.strip()).rstrip("/")
+    return validate_engine_url(default).rstrip("/")
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +202,10 @@ _CONNECT_TIMEOUT_CEILING = 5.0
 def _is_mesh_url(base_url: str) -> bool:
     """True when *base_url* requires the internal-mesh mTLS client."""
     return base_url.strip().lower().startswith("https://")
+
+
+def _is_unix_url(base_url: str) -> bool:
+    return base_url.strip().lower().startswith("unix:")
 
 
 def _build_timeout(timeout: float | httpx.Timeout) -> httpx.Timeout:
@@ -178,6 +238,11 @@ def ollama_sync_client(
     read timeout is long (YSG-RISK-257).
     """
     timeout = _build_timeout(timeout)
+    if _is_unix_url(base_url):
+        from yashigani.pki.client import internal_httpx_uds_sync_client, split_unix_url  # noqa: PLC0415
+        client = internal_httpx_uds_sync_client(split_unix_url(base_url.strip())[0])
+        client.timeout = timeout
+        return client
     if _is_mesh_url(base_url):
         # Lazy import: pki.client pulls in ssl-context machinery that must not
         # be a hard import cost for test environments using http:// URLs.
@@ -193,6 +258,11 @@ def ollama_async_client(
 ) -> httpx.AsyncClient:
     """Async variant of :func:`ollama_sync_client` (same scheme rule)."""
     timeout = _build_timeout(timeout)
+    if _is_unix_url(base_url):
+        from yashigani.pki.client import internal_httpx_uds_client, split_unix_url  # noqa: PLC0415
+        aclient = internal_httpx_uds_client(split_unix_url(base_url.strip())[0])
+        aclient.timeout = timeout
+        return aclient
     if _is_mesh_url(base_url):
         from yashigani.pki.client import internal_httpx_client  # noqa: PLC0415
         client = internal_httpx_client()
@@ -246,6 +316,8 @@ def ollama_get_json(
 
 
 __all__ = [
+    "EngineUrlError",
+    "validate_engine_url",
     "ollama_async_client",
     "ollama_get_json",
     "ollama_post_json",

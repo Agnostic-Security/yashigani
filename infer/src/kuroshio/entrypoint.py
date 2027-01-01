@@ -27,6 +27,12 @@ Env-var contract (source of truth: the inline comment block in
 ``infer/deploy/README.md``)::
 
     YSG_KUROSHIO_ROLE                     REQUIRED. classifier | chat | puller.
+    YSG_KUROSHIO_INNER_SOCKET_DIR         OPTIONAL (C.4). Absolute dir; llama-server binds a UNIX socket
+                                        in it (0700 dir, 0600 socket) instead of a loopback TCP port.
+    YSG_KUROSHIO_UDS_PATH / _TLS_CERT / _TLS_KEY / _TLS_CA
+                                        OPTIONAL (C.4), all-or-none. Used by `python -m kuroshio.serve_uds`
+                                        to serve THIS app over mTLS on a UNIX socket (TLS 1.3, client cert
+                                        REQUIRED). Cert rotation = restart; hot reload is a later refinement.
     YSG_KUROSHIO_BLOB_STORE_ROOT          optional (already exists — config.py); defaults
                                         under the operator's home directory.
     YSG_KUROSHIO_LLAMA_SERVER_SHA256      optional; pinned ASSET_SHA256 of the llama-server
@@ -125,6 +131,7 @@ from kuroshio.supervisor.supervisor import (
     Sha256BinaryVerifier,
     Supervisor,
 )
+from kuroshio.transport import inner_socket_dir_from_env
 from kuroshio.upstream import HttpxUpstreamClient
 
 #: The three container roles the deploy layer builds (see infer/deploy/README.md's
@@ -589,6 +596,9 @@ def create_asgi_app(env: Mapping[str, str] | None = None) -> FastAPI:
         # for a cold GGUF load; the probe only ever blocks a model's FIRST load
         # (every later request hits the already-resident fast path).
         readiness_probe=HttpReadinessProbe(),
+        # C.4 inner hop: llama-server on a UNIX socket in a 0700 dir (no TCP
+        # listener) when YSG_KUROSHIO_INNER_SOCKET_DIR is set.
+        socket_dir=inner_socket_dir_from_env(active_env),
     )
     upstream = HttpxUpstreamClient()
 

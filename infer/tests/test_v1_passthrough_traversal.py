@@ -86,5 +86,7 @@ def test_guard_is_present_in_the_passthrough() -> None:
 
     src = Path(__file__).resolve().parents[1] / "src" / "kuroshio" / "app.py"
     body = src.read_text()
-    assert 'str(httpx.URL(f"{_base}/v1/{path}"))' in body, "passthrough no longer normalises"
-    assert 'if not target_url.startswith(f"{_base}/v1/")' in body, "containment check missing"
+    # C.4: the check runs against a fixed dummy http origin so TCP and UDS
+    # (`http+unix://`) instances are guarded identically.
+    assert 'str(httpx.URL(f"{_guard_origin}/v1/{path}"))' in body, "passthrough no longer normalises"
+    assert 'if not _guard_url.startswith(f"{_guard_origin}/v1/")' in body, "containment check missing"
