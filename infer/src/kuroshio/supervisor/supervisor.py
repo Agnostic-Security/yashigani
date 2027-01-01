@@ -43,6 +43,13 @@ from typing import Callable, Protocol
 
 from kuroshio.models import ResolvedModel
 from kuroshio.transport import ensure_private_dir
+from kuroshio.supervisor.orphans import (
+    ProcessInspector,
+    PsProcessInspector,
+    forget_child,
+    record_child,
+    sweep_orphans,
+)
 from kuroshio.supervisor.process import (
     build_child_env,
     DeviceProbe,
@@ -277,11 +284,13 @@ class Supervisor:
         device_probe: DeviceProbe | None = None,
         binary_verifier: BinaryVerifier | None = None,
         socket_dir: Path | None = None,
+        process_inspector: ProcessInspector | None = None,
     ) -> None:
         # socket_dir: when set, every llama-server binds a UNIX socket inside this
         # 0700 directory instead of a loopback TCP port (C.4 inner hop). Config,
         # not a platform fork (D24).
         self._socket_dir = socket_dir
+        self._inspector = process_inspector or PsProcessInspector()
         self._runner = process_runner
         self._binary = llama_server_binary
         self._idle_unload_seconds = idle_unload_seconds
@@ -567,8 +576,17 @@ class Supervisor:
                 # nothing is leaked. The caller sees the raised error.
                 handle.terminate()
                 _unlink_quiet(socket_path)
+                forget_child(socket_path)
                 raise
         if socket_path is not None:
+            # G-3: the marker that lets the NEXT startup find this child if we
+            # are SIGKILLed. Fail closed — an unmarked child is an unsweepable one.
+            try:
+                record_child(socket_path, pid=handle.pid, binary=self._binary, inspector=self._inspector)
+            except OSError as exc:
+                handle.terminate()
+                _unlink_quiet(socket_path)
+                raise BackendNotReadyError(f"cannot record child marker for {socket_path}: {exc}") from exc
             # llama-server created the socket under the child's umask; the 0700
             # directory already blocks other UIDs, this makes the socket itself
             # owner-only too. Fail closed if it cannot be restricted.
@@ -577,6 +595,7 @@ class Supervisor:
             except OSError as exc:
                 handle.terminate()
                 _unlink_quiet(socket_path)
+                forget_child(socket_path)
                 raise BackendNotReadyError(f"cannot restrict inner socket {socket_path}: {exc}") from exc
         now = self._clock()
         instance = ModelInstance(
@@ -604,7 +623,17 @@ class Supervisor:
             return False
         instance.handle.terminate()
         _unlink_quiet(instance.socket_path)
+        forget_child(instance.socket_path)
         return True
+
+    def sweep_orphans(self) -> list[int]:
+        """Startup sweep (G-3): terminate engine children a previous, SIGKILLed
+        supervisor left behind, and remove their stale sockets/markers. Only
+        meaningful when children are socket-bound (the marker lives beside the
+        socket); a no-op otherwise. Call before serving the first request."""
+        if self._socket_dir is None:
+            return []
+        return sweep_orphans(self._socket_dir, inspector=self._inspector)
 
     def idle_unload_sweep(self) -> list[str]:
         """Unload every non-pinned instance idle beyond the configured timeout."""

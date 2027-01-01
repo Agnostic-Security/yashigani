@@ -21,7 +21,7 @@
 # staging dir tampered with after this script ran is refused.
 #
 # Usage:
-#   install-kuroshio-macos.sh --llama-dir DIR [--staging DIR] [--python PATH]
+#   install-kuroshio-macos.sh --llama-dir DIR [--staging DIR] [--python PATH] [--slot active|candidate]
 #   install-kuroshio-macos.sh --render-only [--staging DIR]   # plists + pf anchor only
 set -euo pipefail
 IFS=$'\n\t'
@@ -38,16 +38,23 @@ STAGING="${HOME}/.yashigani/kuroshio-staging"
 LLAMA_DIR=""
 PYTHON="${KUROSHIO_PYTHON:-}"
 RENDER_ONLY=0
+SLOT="active"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --staging)     STAGING="${2:?--staging needs a dir}"; shift 2 ;;
     --llama-dir)   LLAMA_DIR="${2:?--llama-dir needs a dir}"; shift 2 ;;
     --python)      PYTHON="${2:?--python needs a path}"; shift 2 ;;
+    --slot)        SLOT="${2:?--slot needs active|candidate}"; shift 2 ;;
     --render-only) RENDER_ONLY=1; shift ;;
     -h|--help)     sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
+
+[[ "${SLOT}" == "active" || "${SLOT}" == "candidate" ]] || die "--slot must be active or candidate (D30 blue/green)"
+# A fresh release id per prepare run: the engine code lands in a NEW dir, so an
+# update never overwrites the code the running daemons are executing.
+RELEASE="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
 
 [[ "$(id -u)" != "0" ]] || die "run the prepare step as your normal user, not root"
 
@@ -71,7 +78,8 @@ chmod go= "${STAGING:?}"
 STAGING="$(cd "${STAGING:?}" && pwd)"
 [[ -n "${STAGING}" && "${STAGING}" != "/" ]] || die "bad staging dir"
 for stale in "${STAGING:?}"/*.plist "${STAGING:?}/kuroshio.pf.anchor" "${STAGING:?}/SHA256SUMS" \
-             "${STAGING:?}/privileged-setup.sh" "${STAGING:?}/python.path"; do
+             "${STAGING:?}/privileged-setup.sh" "${STAGING:?}/python.path" \
+             "${STAGING:?}"/child-*.sb "${STAGING:?}/slot.name" "${STAGING:?}/release.id"; do
   [[ -e "${stale}" ]] && rm -f -- "${stale}"
 done
 
@@ -102,7 +110,7 @@ fi
 
 log "rendering launchd plists + pf anchor from role_env (single source)"
 RENDER_PY="${PYTHON:-python3}"
-RENDER_ARGS=(--out "${STAGING}")
+RENDER_ARGS=(--out "${STAGING}" --slot "${SLOT}" --release "${RELEASE}")
 [[ -n "${LLAMA_SHA}" ]] && RENDER_ARGS+=(--llama-sha256 "${LLAMA_SHA}")
 PYTHONPATH="${INFER_DIR}/src" "${RENDER_PY}" -m kuroshio.deploy.launchd "${RENDER_ARGS[@]}"
 
@@ -112,6 +120,10 @@ if [[ "${RENDER_ONLY}" == "1" ]]; then
 fi
 
 install -m 0755 "${HERE}/privileged-setup.sh" "${STAGING}/privileged-setup.sh"
+# The root step refuses anything that is not a regular file; fail here, early,
+# with the offending path rather than at the sudo step.
+BAD_LINK="$(find "${STAGING}" ! -type f ! -type d -print | sed -n '1p')"
+[[ -z "${BAD_LINK}" ]] || die "staging contains a symlink or special file: ${BAD_LINK}"
 SUMS_TMP="$(mktemp "${STAGING}/.sums.XXXXXX")"
 (cd "${STAGING}" && find . -type f ! -name SHA256SUMS ! -name '.sums.*' -print0 | sort -z | xargs -0 shasum -a 256) > "${SUMS_TMP}"
 mv -f "${SUMS_TMP}" "${STAGING}/SHA256SUMS"

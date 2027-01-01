@@ -110,7 +110,15 @@ class SubprocessProcessRunner(ProcessRunner):
 
     Not exercised by the unit-test suite (would require the real binary);
     used only by manual/integration testing and eventual live deploy.
+
+    `wrapper` is an argv prefix (e.g. `sandbox-exec -f profile`) that confines
+    each child. Config, not a platform fork (D24): unset means spawn directly.
+    sandbox-exec applies the profile then exec()s the target in the same
+    process, so the handle's pid is the engine's pid.
     """
+
+    def __init__(self, *, wrapper: "tuple[str, ...]" = ()) -> None:
+        self._wrapper = tuple(wrapper)
 
     def spawn(self, *, binary: str, args: list[str], env: dict[str, str]) -> ProcessHandle:
         # YSG-RISK-295: stdout/stderr must NOT be PIPE. Nothing in this package
@@ -126,7 +134,7 @@ class SubprocessProcessRunner(ProcessRunner):
         # regression. A container recycled every few hours masked this; a macOS
         # LaunchAgent with weeks of uptime will not.
         popen = subprocess.Popen(  # noqa: S603 - binary path is operator/config-controlled, not request input
-            [binary, *args],
+            [*self._wrapper, binary, *args],
             env=env,  # honour the dict literally — {} is an EMPTY env, never inherit-all
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

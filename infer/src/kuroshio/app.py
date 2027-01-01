@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 
 import httpx
 from typing import Any, AsyncIterator, Callable
@@ -112,6 +113,17 @@ def create_app(
         # model was ever idle-unloaded on any platform. The function was covered
         # by unit tests in isolation, which is exactly why it went unnoticed —
         # the wiring was never tested, only the body.
+        # G-3: a previous supervisor that was SIGKILLed ran no shutdown hook, so
+        # its llama-server children are orphans holding a Metal context and a
+        # socket. Sweep them (verified by pidfile + start-time + binary name)
+        # before serving. Duck-typed: test fakes do not implement it. A sweep
+        # failure must not take the service down — it is logged, not raised.
+        orphan_sweep = getattr(supervisor, "sweep_orphans", None)
+        if callable(orphan_sweep):
+            try:
+                await asyncio.to_thread(orphan_sweep)
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception("startup orphan sweep failed")
         sweeper: asyncio.Task[None] | None = None
         if idle_sweep_interval_seconds is not None:
             sweeper = asyncio.create_task(_idle_sweep_loop(supervisor, idle_sweep_interval_seconds))
@@ -128,8 +140,8 @@ def create_app(
             # stop`. It CANNOT cover SIGKILL: no hook runs, in any language, on
             # any platform. The guarantee for that case has to be a
             # next-startup orphan sweep, which needs a process marker the
-            # supervisor injects at spawn — filed separately, not smuggled in
-            # here.
+            # supervisor writes at spawn (G-3) — implemented as the startup
+            # `supervisor.sweep_orphans()` call at the top of this lifespan.
             if sweeper is not None:
                 sweeper.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
