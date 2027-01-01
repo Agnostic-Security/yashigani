@@ -169,7 +169,6 @@ def test_chat_stream_final_has_done_reason_and_counts(tmp_blob_store, model, leg
         assert _shape(final[k]) == _shape(golden_final[k]), k
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-1: chat done object omits load_duration + prompt_eval_duration")
 def test_chat_stream_final_key_set_equals_ollama(tmp_blob_store, model, leg) -> None:
     client, _ = _client(tmp_blob_store, sse_lines=_SSE)
     final = _lines(client.post("/api/chat", json={"model": "llama3:8b", "messages": []}))[-1]
@@ -189,14 +188,12 @@ def test_chat_nonstream_single_object_matches_stream_final_keys(tmp_blob_store, 
         assert _shape(body[k]) == _shape(golden[k]), k
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-1: chat non-stream omits load_duration + prompt_eval_duration")
 def test_chat_nonstream_key_set_equals_ollama(tmp_blob_store, model, leg) -> None:
     client, _ = _client(tmp_blob_store, json_response=_SINGLE)
     body = client.post("/api/chat", json={"model": "llama3:8b", "messages": [], "stream": False}).json()
     assert _keys(body) == _keys(_json("chat_nonstream.json"))
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-2: durations emitted in llama-server milliseconds (float), ollama = int ns")
 @pytest.mark.parametrize("stream", [True, False], ids=["stream", "nonstream"])
 def test_chat_durations_are_integer_nanoseconds(tmp_blob_store, model, leg, stream) -> None:
     client, _ = _client(tmp_blob_store, sse_lines=_SSE, json_response=_SINGLE)
@@ -241,7 +238,6 @@ def test_generate_nonstream_wire(tmp_blob_store, model, leg) -> None:
         assert _shape(body[k]) == _shape(golden[k]), k
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-2: total_duration/eval_duration emitted in ms (float), ollama = int ns")
 @pytest.mark.parametrize("stream", [True, False], ids=["stream", "nonstream"])
 def test_generate_durations_are_integer_nanoseconds(tmp_blob_store, model, leg, stream) -> None:
     client, _ = _client(tmp_blob_store, sse_lines=_SSE, json_response=_SINGLE)
@@ -299,7 +295,6 @@ def test_show_accepts_legacy_name_field(tmp_blob_store, model, leg) -> None:
     assert client.post("/api/show", json={"name": "llama3:8b"}).status_code == 200
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-7: /api/tags details omits context_length + embedding_length that ollama emits")
 def test_tags_details_key_set_equals_ollama(tmp_blob_store, model, leg) -> None:
     client, _ = _client(tmp_blob_store)
     entry = client.get("/api/tags").json()["models"][0]
@@ -329,7 +324,6 @@ def test_ps_empty_when_nothing_resident(tmp_blob_store, model, leg) -> None:
     assert client.get("/api/ps").json() == {"models": []}
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-3: ps expires_at is null; ollama emits an RFC3339 string")
 def test_ps_expires_at_is_string(tmp_blob_store, model, leg) -> None:
     client, supervisor = _client(tmp_blob_store)
     supervisor.load(model, LoadConfig(n_gpu_layers=1))
@@ -351,7 +345,6 @@ def test_embed_wire(tmp_blob_store, model, leg) -> None:
     assert _shape(body["model"]) == _shape(golden["model"])
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-4: /api/embed omits total_duration/load_duration/prompt_eval_count")
 def test_embed_key_set_equals_ollama(tmp_blob_store, model, leg) -> None:
     client, _ = _client(tmp_blob_store, json_response=_EMB)
     body = client.post("/api/embed", json={"model": "llama3:8b", "input": "hi"}).json()
@@ -380,7 +373,7 @@ def test_pull_wire_ndjson_status_sequence(tmp_blob_store, model, leg) -> None:
     # every shim status is an ollama status string (progress lines are 'pulling <id>')
     ollama_vocab = {s for s in golden_statuses if not s.startswith("pulling ")} | {"pulling manifest"}
     # `licence alert` is the one documented non-ollama status (warn-not-block)
-    assert all(s in ollama_vocab or s == "licence alert" for s in statuses), statuses
+    assert all(s in ollama_vocab or s.startswith("pulling ") or s == "licence alert" for s in statuses), statuses
     assert statuses[0] == "pulling manifest" and statuses[-1] == "success"
     # ordering: verifying < writing manifest < success, as in ollama
     assert statuses.index("verifying sha256 digest") < statuses.index("writing manifest") < len(statuses) - 1
@@ -388,7 +381,6 @@ def test_pull_wire_ndjson_status_sequence(tmp_blob_store, model, leg) -> None:
     assert lines[-1]["digest"] == model.sha256  # documented extra key on success
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-5: pull emits no per-layer 'pulling <id>' progress lines (digest/total/completed)")
 def test_pull_emits_layer_progress(tmp_blob_store, model, leg) -> None:
     client, _ = _client(tmp_blob_store, pull_resolver=lambda _b: model)
     lines = _lines(client.post("/api/pull", json={"model": "llama3:8b"}))
@@ -399,7 +391,6 @@ def test_pull_emits_layer_progress(tmp_blob_store, model, leg) -> None:
 # -------------------------------------------------------------- /api/version --
 
 
-@pytest.mark.xfail(strict=True, reason="DIV-6: GET /api/version is not implemented (404); ollama returns {\"version\": str}")
 def test_version_endpoint(tmp_blob_store, model, leg) -> None:
     client, _ = _client(tmp_blob_store)
     resp = client.get("/api/version")

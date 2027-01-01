@@ -77,7 +77,8 @@ def test_chat_event_to_ndjson_final_chunk_carries_timings() -> None:
     assert obj["done_reason"] == "stop"
     assert obj["eval_count"] == 34
     assert obj["prompt_eval_count"] == 12
-    assert obj["total_duration"] == 456.7
+    assert obj["eval_duration"] == 456_700_000  # ms -> integer ns (DIV-2)
+    assert obj["total_duration"] == 456_700_000
 
 
 def test_translate_sse_lines_to_ndjson_end_to_end_byte_shape() -> None:

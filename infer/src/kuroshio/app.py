@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 
 import httpx
 from typing import Any, AsyncIterator, Callable
@@ -27,6 +28,7 @@ from typing import Any, AsyncIterator, Callable
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from kuroshio import __version__
 from kuroshio.blobstore.store import BlobStore
 from kuroshio.containment.hooks import OutputInspectionHook, noop_output_inspection_hook
 from kuroshio.models import ResolvedModel
@@ -279,6 +281,10 @@ def create_app(
         model = _require_model(body.get("name") or body.get("model", ""))
         return synthesize_show(model)
 
+    @app.get("/api/version")
+    def api_version() -> dict[str, str]:
+        return {"version": __version__}
+
     @app.get("/api/ps")
     def api_ps() -> dict[str, Any]:
         rows: list[PsRow] = []
@@ -414,12 +420,16 @@ def create_app(
         llama_request = translate_embeddings_request(body)
 
         _acquire_slot_or_429(model.sha256)
+        started_ns = time.monotonic_ns()
         try:
             llama_response = await upstream.request_json(f"{_base_url(instance)}/embedding", llama_request)
         finally:
             supervisor.release_request_slot(model.sha256)
+        elapsed_ns = time.monotonic_ns() - started_ns
         supervisor.touch(model.sha256)
-        return translate_embed_response(llama_response, model=body.get("model", ""))
+        return translate_embed_response(
+            llama_response, model=body.get("model", ""), total_duration_ns=elapsed_ns
+        )
 
     @app.post("/api/pull")
     async def api_pull(request: Request) -> StreamingResponse:

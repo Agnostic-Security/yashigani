@@ -96,7 +96,16 @@ def format_ndjson_line(obj: dict[str, Any]) -> bytes:
     return (json.dumps(obj) + "\n").encode("utf-8")
 
 
+def ms_to_ns(value: Any) -> int:
+    """llama-server reports timings in (float) MILLISECONDS; ollama emits
+    integer NANOSECONDS. Non-numeric / missing -> 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return round(value * 1_000_000)
+
+
 __all__ = [
+    "ms_to_ns",
     "SSEFramingError",
     "SSELine",
     "SSE_DONE_SENTINEL",
@@ -105,3 +114,4 @@ __all__ = [
     "format_sse_event",
     "format_ndjson_line",
 ]
+

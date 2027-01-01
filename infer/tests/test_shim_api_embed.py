@@ -39,19 +39,19 @@ def test_embed_response_is_always_plural_even_for_one_vector() -> None:
     """The caller reads resp_json["embeddings"]; the singular shape sends it
     down its legacy-fallback branch for no reason."""
     out = _embed_resp({"embedding": [0.1, 0.2]}, model="m")
-    assert out == {"model": "m", "embeddings": [[0.1, 0.2]]}
+    assert out["embeddings"] == [[0.1, 0.2]] and out["model"] == "m"
 
 
 def test_embed_response_batches_a_list_from_llama_server() -> None:
     out = _embed_resp(
         [{"embedding": [1.0]}, {"embedding": [2.0]}, {"embedding": [3.0]}], model="m"
     )
-    assert out == {"model": "m", "embeddings": [[1.0], [2.0], [3.0]]}
+    assert out["embeddings"] == [[1.0], [2.0], [3.0]]
 
 
 def test_embed_response_passes_through_an_already_plural_body() -> None:
     out = _embed_resp({"embeddings": [[1.0], [2.0]]}, model="m")
-    assert out == {"model": "m", "embeddings": [[1.0], [2.0]]}
+    assert out["embeddings"] == [[1.0], [2.0]]
 
 
 def test_embed_response_echoes_the_requested_model_name() -> None:

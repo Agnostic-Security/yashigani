@@ -34,6 +34,22 @@ def iter_pull_progress(resolve: Callable[[], ResolvedModel]) -> Iterator[bytes]:
     except Exception as exc:  # noqa: BLE001 - deliberately surfaced to the caller as a status event
         yield format_ndjson_line({"status": "error", "error": str(exc)})
         raise
+    # ollama emits per-layer `pulling <id12>` progress lines carrying
+    # digest/total/completed. The adapter has already fully fetched + admitted
+    # the blob by here, so we emit one complete layer line (completed == total).
+    layer_digest = f"sha256:{resolved.sha256}"
+    try:
+        layer_total = resolved.blob_path.stat().st_size
+    except OSError:
+        layer_total = 0
+    yield format_ndjson_line(
+        {
+            "status": f"pulling {resolved.sha256[:12]}",
+            "digest": layer_digest,
+            "total": layer_total,
+            "completed": layer_total,
+        }
+    )
     yield format_ndjson_line({"status": "verifying sha256 digest"})
     # Licence-alert-on-import (Tiago 2026-07-31): warn-not-block. A model
     # whose declared licence isn't recognised commercial-free (or that

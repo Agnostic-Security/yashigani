@@ -28,7 +28,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable, Iterator
 
-from kuroshio.shim.framing import format_ndjson_line, parse_sse_events
+from kuroshio.shim.framing import format_ndjson_line, ms_to_ns, parse_sse_events
 from kuroshio.shim.schema_guard import validate_json_schema
 
 # Ollama `options` -> llama-server native sampling-param names.
@@ -134,12 +134,18 @@ def chat_event_to_obj(event: dict[str, Any], model: str) -> tuple[dict[str, Any]
         return _ndjson_chunk(model, content, done=False), False
 
     timings = event.get("timings") or {}
+    # ollama durations are integer NANOSECONDS; llama-server timings are ms.
+    load_ns = int(event.get("load_duration", 0))
+    prompt_ns = ms_to_ns(timings.get("prompt_ms", 0))
+    eval_ns = ms_to_ns(timings.get("predicted_ms", 0))
     extra = {
         "done_reason": "stop",
-        "total_duration": timings.get("predicted_ms", 0),
+        "total_duration": load_ns + prompt_ns + eval_ns,
+        "load_duration": load_ns,
         "prompt_eval_count": event.get("tokens_evaluated", 0),
+        "prompt_eval_duration": prompt_ns,
         "eval_count": event.get("tokens_predicted", 0),
-        "eval_duration": timings.get("predicted_ms", 0),
+        "eval_duration": eval_ns,
     }
     return _ndjson_chunk(model, content, done=True, extra=extra), True
 

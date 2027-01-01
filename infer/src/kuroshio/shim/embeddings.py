@@ -31,7 +31,11 @@ def translate_embeddings_response(llama_response: dict[str, Any] | list[Any]) ->
 
 
 def translate_embed_response(
-    llama_response: dict[str, Any] | list[Any], *, model: str
+    llama_response: dict[str, Any] | list[Any],
+    *,
+    model: str,
+    total_duration_ns: int = 0,
+    load_duration_ns: int = 0,
 ) -> dict[str, Any]:
     """Response shape for the NEWER `/api/embed` (ollama >= 0.5.x).
 
@@ -52,7 +56,25 @@ def translate_embed_response(
         vectors = list(llama_response["embeddings"])
     else:
         vectors = [llama_response.get("embedding", [])]
-    return {"model": model, "embeddings": vectors}
+    return {
+        "model": model,
+        "embeddings": vectors,
+        "total_duration": total_duration_ns,
+        "load_duration": load_duration_ns,
+        "prompt_eval_count": _prompt_eval_count(llama_response),
+    }
+
+
+def _prompt_eval_count(llama_response: dict[str, Any] | list[Any]) -> int:
+    """Input token count when llama-server reports it, else 0 (field always present)."""
+    items = llama_response if isinstance(llama_response, list) else [llama_response]
+    total = 0
+    for item in items:
+        if isinstance(item, dict):
+            n = item.get("tokens_evaluated", item.get("prompt_tokens", 0))
+            if isinstance(n, int) and not isinstance(n, bool):
+                total += n
+    return total
 
 
 __all__ = [
