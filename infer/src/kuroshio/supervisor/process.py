@@ -13,6 +13,7 @@ from __future__ import annotations
 import signal
 import subprocess
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 
 # ---------------------------------------------------------------------------
 # Child-process environment hygiene (YSG-RISK, Laura F1 / Captain F7, 2026-12-18)
@@ -41,7 +42,7 @@ _CHILD_ENV_DENY_PREFIXES: tuple[str, ...] = (
 )
 
 
-def build_child_env(parent_env: "dict[str, str]") -> dict[str, str]:
+def build_child_env(parent_env: "Mapping[str, str]") -> dict[str, str]:
     """Return the minimal allowlisted environment for a spawned llama-server.
 
     Never returns the parent environment. An empty result is valid and means
