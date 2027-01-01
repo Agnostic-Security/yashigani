@@ -75,6 +75,11 @@ Env-var contract (source of truth: the inline comment block in
                                         is model-dependent and needs per-model validation.
     YSG_KUROSHIO_CACHE_TYPE_V             optional -> LoadConfig.cache_type_v
                                         (`--cache-type-v`). Same contract as above.
+    YSG_KUROSHIO_CHAT_MODEL               optional model NAME -> EngineConfig.default_chat_model
+                                        (D37; default `qwen3.8:27b`). The CLIENT-facing chat model.
+    YSG_KUROSHIO_TOOLING_MODEL            optional model NAME -> EngineConfig.tooling_model
+                                        (D40; default `qwen3.8:27b`). Yashigani's OWN classifier /
+                                        OPA-assistant model — independent of the chat model above.
     YSG_KUROSHIO_PARALLEL_SLOTS           optional int -> LoadConfig.parallel_slots (Red-Council
                                         C1). When unset, `Supervisor.build_args` derives the
                                         llama-server `--parallel` slot count from
@@ -120,7 +125,15 @@ from fastapi import FastAPI
 
 from kuroshio.app import create_app
 from kuroshio.blobstore.store import BlobStore
-from kuroshio.config import EngineConfig, _default_blob_store_root
+from kuroshio.catalog import _NAME_RE as _MODEL_NAME_RE
+from kuroshio.config import (
+    CHAT_MODEL_ENV,
+    DEFAULT_CHAT_MODEL,
+    DEFAULT_TOOLING_MODEL,
+    TOOLING_MODEL_ENV,
+    EngineConfig,
+    _default_blob_store_root,
+)
 import logging
 
 from kuroshio.supervisor.process import SubprocessProcessRunner
@@ -218,6 +231,8 @@ _N_GPU_LAYERS_ENV = "YSG_KUROSHIO_N_GPU_LAYERS"
 _OVERRIDE_TENSOR_ENV = "YSG_KUROSHIO_OVERRIDE_TENSOR"
 _CACHE_PROMPT_ENV = "YSG_KUROSHIO_CACHE_PROMPT"
 _PARALLEL_SLOTS_ENV = "YSG_KUROSHIO_PARALLEL_SLOTS"
+_CHAT_MODEL_ENV = CHAT_MODEL_ENV
+_TOOLING_MODEL_ENV = TOOLING_MODEL_ENV
 _CACHE_TYPE_K_ENV = "YSG_KUROSHIO_CACHE_TYPE_K"
 _CACHE_TYPE_V_ENV = "YSG_KUROSHIO_CACHE_TYPE_V"
 
@@ -307,6 +322,19 @@ def _parse_kv_cache_type(env: Mapping[str, str], name: str) -> str | None:
             f"expected one of {sorted(_KV_CACHE_TYPES)}"
         )
     return value
+
+
+def _parse_model_name(env: Mapping[str, str], name: str, default: str) -> str:
+    """Model NAME from env, else `default`. Blank = unset. Fails closed on a
+    malformed name (same bounded grammar the signed catalogue enforces)."""
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    if not _MODEL_NAME_RE.match(raw):
+        raise EntrypointConfigError(
+            f"{name}={raw!r} is not a valid model name (bounded, whitespace-free identifier)"
+        )
+    return raw
 
 
 def _parse_override_tensor(env: Mapping[str, str]) -> tuple[str, ...]:
@@ -506,6 +534,10 @@ def load_role_config(env: Mapping[str, str]) -> RoleConfig:
         engine_kwargs["idle_unload_seconds"] = idle_unload_seconds
     if max_resident_models is not None:
         engine_kwargs["max_resident_models"] = max_resident_models
+    # D37/D40: chat and tooling model names are SEPARATE settings; neither
+    # falls back to the other when only one is set.
+    engine_kwargs["default_chat_model"] = _parse_model_name(env, _CHAT_MODEL_ENV, DEFAULT_CHAT_MODEL)
+    engine_kwargs["tooling_model"] = _parse_model_name(env, _TOOLING_MODEL_ENV, DEFAULT_TOOLING_MODEL)
     engine_config = EngineConfig(**engine_kwargs)
 
     tier = resolve_licence_tier(env.get(_LICENCE_TIER_ENV))
