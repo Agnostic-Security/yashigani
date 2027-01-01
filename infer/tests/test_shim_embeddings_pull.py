@@ -16,27 +16,24 @@ from kuroshio.shim.pull import iter_pull_progress
 
 def test_translate_embeddings_request_prefers_input_over_prompt() -> None:
     req = translate_embeddings_request({"model": "x", "prompt": "old-style", "input": "new-style"})
-    assert req == {"content": "new-style"}
+    assert req == {"model": "x", "input": "new-style"}
 
 
 def test_translate_embeddings_request_falls_back_to_prompt() -> None:
     req = translate_embeddings_request({"model": "x", "prompt": "legacy"})
-    assert req == {"content": "legacy"}
+    assert req == {"model": "x", "input": "legacy"}
 
 
-def test_translate_embeddings_response_single_object() -> None:
-    resp = translate_embeddings_response({"embedding": [0.1, 0.2, 0.3]})
-    assert resp == {"embedding": [0.1, 0.2, 0.3]}
+def _oai(*vecs: list[float]) -> dict:
+    return {"data": [{"embedding": v, "index": i} for i, v in enumerate(vecs)], "usage": {"prompt_tokens": 1}}
 
 
-def test_translate_embeddings_response_single_item_list() -> None:
-    resp = translate_embeddings_response([{"embedding": [1.0, 2.0]}])
-    assert resp == {"embedding": [1.0, 2.0]}
+def test_translate_embeddings_response_single_is_flat_singular() -> None:
+    assert translate_embeddings_response(_oai([0.1, 0.2, 0.3])) == {"embedding": [0.1, 0.2, 0.3]}
 
 
 def test_translate_embeddings_response_batch_list() -> None:
-    resp = translate_embeddings_response([{"embedding": [1.0]}, {"embedding": [2.0]}])
-    assert resp == {"embeddings": [[1.0], [2.0]]}
+    assert translate_embeddings_response(_oai([1.0], [2.0])) == {"embeddings": [[1.0], [2.0]]}
 
 
 def _fake_resolved_model() -> ResolvedModel:

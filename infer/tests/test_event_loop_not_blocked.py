@@ -75,7 +75,7 @@ class _FakeBlobStore:
 
 class _FakeUpstream:
     async def request_json(self, url: str, json_body: dict[str, Any]) -> dict[str, Any]:
-        return {"embedding": [0.0]}
+        return {"data": [{"embedding": [0.0], "index": 0}], "usage": {"prompt_tokens": 1}}
 
     async def stream_lines(self, url: str, json_body: dict[str, Any]) -> AsyncIterator[str]:
         yield ""  # pragma: no cover

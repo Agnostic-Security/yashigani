@@ -409,7 +409,7 @@ def create_app(
 
         _acquire_slot_or_429(model.sha256)
         try:
-            llama_response = await upstream.request_json(f"{_base_url(instance)}/embedding", llama_request)
+            llama_response = await upstream.request_json(f"{_base_url(instance)}/v1/embeddings", llama_request)
         finally:
             supervisor.release_request_slot(model.sha256)
         supervisor.touch(model.sha256)
@@ -434,7 +434,7 @@ def create_app(
         _acquire_slot_or_429(model.sha256)
         started_ns = time.monotonic_ns()
         try:
-            llama_response = await upstream.request_json(f"{_base_url(instance)}/embedding", llama_request)
+            llama_response = await upstream.request_json(f"{_base_url(instance)}/v1/embeddings", llama_request)
         finally:
             supervisor.release_request_slot(model.sha256)
         elapsed_ns = time.monotonic_ns() - started_ns
