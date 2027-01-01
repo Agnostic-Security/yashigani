@@ -1,0 +1,1 @@
+{"model":"llama3:8b","created_at":"2026-12-31T10:00:00.020000Z","message":{"role":"assistant","content":"Hello"},"done_reason":"stop","done":true,"total_duration":2115347584,"load_duration":1907058500,"prompt_eval_count":34,"prompt_eval_duration":157216000,"eval_count":3,"eval_duration":47739000}
