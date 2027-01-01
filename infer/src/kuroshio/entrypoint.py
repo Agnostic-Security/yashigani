@@ -33,6 +33,9 @@ Env-var contract (source of truth: the inline comment block in
                                         OPTIONAL (C.4), all-or-none. Used by `python -m kuroshio.serve_uds`
                                         to serve THIS app over mTLS on a UNIX socket (TLS 1.3, client cert
                                         REQUIRED). Cert rotation = restart; hot reload is a later refinement.
+    YSG_KUROSHIO_CHILD_SANDBOX_PROFILE    OPTIONAL (V-5). Absolute path of a sandbox-exec profile; every
+                                        llama-server child is spawned under `/usr/bin/sandbox-exec -f`
+                                        it. Fail-closed: set-but-unusable refuses to start.
     YSG_KUROSHIO_BLOB_STORE_ROOT          optional (already exists — config.py); defaults
                                         under the operator's home directory.
     YSG_KUROSHIO_LLAMA_SERVER_SHA256      optional; pinned ASSET_SHA256 of the llama-server
@@ -160,6 +163,8 @@ logger = logging.getLogger(__name__)
 
 _LLAMA_SERVER_BINARY_ENV = "YSG_KUROSHIO_LLAMA_SERVER_BINARY"
 _LLAMA_SERVER_SHA256_ENV = "YSG_KUROSHIO_LLAMA_SERVER_SHA256"
+_CHILD_SANDBOX_PROFILE_ENV = "YSG_KUROSHIO_CHILD_SANDBOX_PROFILE"
+_SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 _LICENCE_TIER_ENV = "YSG_KUROSHIO_LICENCE_TIER"
 _PER_USER_CONTEXT_ENV = "YSG_KUROSHIO_PER_USER_CONTEXT"
 
@@ -595,6 +600,22 @@ def load_role_config(env: Mapping[str, str]) -> RoleConfig:
     )
 
 
+def _build_child_wrapper(env: Mapping[str, str]) -> tuple[str, ...]:
+    """argv prefix confining each engine child (V-5), or () when not configured.
+
+    Fail closed: a configured-but-unusable sandbox must not silently degrade to
+    an unconfined child.
+    """
+    raw = env.get(_CHILD_SANDBOX_PROFILE_ENV, "").strip()
+    if not raw:
+        return ()
+    if not os.path.isabs(raw) or not os.path.isfile(raw):
+        raise EntrypointConfigError(f"{_CHILD_SANDBOX_PROFILE_ENV}={raw!r} is not an existing absolute file")
+    if not os.access(_SANDBOX_EXEC, os.X_OK):
+        raise EntrypointConfigError(f"{_CHILD_SANDBOX_PROFILE_ENV} is set but {_SANDBOX_EXEC} is unavailable")
+    return (_SANDBOX_EXEC, "-f", raw)
+
+
 def create_asgi_app(env: Mapping[str, str] | None = None) -> FastAPI:
     """ASGI app factory — the `uvicorn ... --factory` target every container image execs.
 
@@ -615,7 +636,7 @@ def create_asgi_app(env: Mapping[str, str] | None = None) -> FastAPI:
     blob_store = BlobStore(role_config.engine_config.blob_store_root)
     binary_verifier = _build_binary_verifier(active_env, role_config.role)
     supervisor = Supervisor(
-        process_runner=SubprocessProcessRunner(),
+        process_runner=SubprocessProcessRunner(wrapper=_build_child_wrapper(active_env)),
         binary_verifier=binary_verifier,
         llama_server_binary=role_config.engine_config.llama_server_binary,
         idle_unload_seconds=role_config.engine_config.idle_unload_seconds,
