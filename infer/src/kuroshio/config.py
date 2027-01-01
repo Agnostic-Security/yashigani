@@ -22,6 +22,28 @@ from typing import Mapping
 BLOB_STORE_ROOT_ENV = "YSG_KUROSHIO_BLOB_STORE_ROOT"
 
 
+#: D37 (DoR 2026-09-15): default CHAT model — Apache-2.0, multimodal, verified
+#: against the registry. Supersedes D34 (Qwen3-8B).
+#: TODO(data): pinned coordinates pending provisioning. The signed-catalogue
+#: entry (repo_id / revision / filename / sha256 / issued_at / signature) for
+#: this name is NOT present in the repo and must be minted by the Yashigani
+#: signing infra; this constant wires the NAME only. Until that entry is
+#: loaded, a pull by this name fails closed in `SignedCatalog.resolve_by_name`.
+DEFAULT_CHAT_MODEL = "qwen3.8:27b"
+
+#: D40 (DoR 2026-09-15): Yashigani's OWN tooling model (mandatory classifier +
+#: OPA assistant). A SEPARATE setting from the client's chat model: it is our
+#: control plane, so a client changing their chat model must never change it.
+#: By default the same model serves both (D37) — expressed as its own constant,
+#: NOT derived from the (operator-settable) chat model, so the two stay
+#: independently configurable.
+#: TODO(data): pinned coordinates pending provisioning (same entry as above).
+DEFAULT_TOOLING_MODEL = "qwen3.8:27b"
+
+CHAT_MODEL_ENV = "YSG_KUROSHIO_CHAT_MODEL"
+TOOLING_MODEL_ENV = "YSG_KUROSHIO_TOOLING_MODEL"
+
+
 def _default_blob_store_root(env: Mapping[str, str] | None = None) -> Path:
     """Resolve the blob-store root, honouring an operator override.
 
@@ -58,12 +80,24 @@ class EngineConfig:
         llama_server_binary: Path to the `llama-server` binary. Not resolved
             at import time — the ProcessRunner consumes it lazily, so unit
             tests never require the real binary to exist.
+        default_chat_model: The CLIENT-facing chat model name (D37). Operator
+            overridable; suggestion-only for clients (D40).
+        tooling_model: Yashigani's OWN tooling model name (classifier + OPA
+            assistant, D40). Independent of `default_chat_model`.
     """
 
     blob_store_root: Path = field(default_factory=_default_blob_store_root)
     idle_unload_seconds: int = 600
     max_resident_models: int = 3
     llama_server_binary: str = "llama-server"
+    default_chat_model: str = DEFAULT_CHAT_MODEL
+    tooling_model: str = DEFAULT_TOOLING_MODEL
 
 
-__all__ = ["EngineConfig"]
+__all__ = [
+    "CHAT_MODEL_ENV",
+    "DEFAULT_CHAT_MODEL",
+    "DEFAULT_TOOLING_MODEL",
+    "TOOLING_MODEL_ENV",
+    "EngineConfig",
+]

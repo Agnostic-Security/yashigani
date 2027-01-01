@@ -88,3 +88,27 @@ def test_unrecognised_type_refused_not_forwarded(bad: str) -> None:
 def test_blank_is_unset_not_an_error() -> None:
     assert _parse_kv_cache_type({"E": "   "}, "E") is None
     assert _parse_kv_cache_type({}, "E") is None
+
+
+# --- env -> LoadConfig -> build_args, end to end (D45) -----------------------
+
+
+def _env_args(**env: str) -> list[str]:
+    from kuroshio.entrypoint import load_role_config
+
+    rc = load_role_config({"YSG_KUROSHIO_ROLE": "chat", **env})
+    return _args(
+        cache_type_k=rc.default_load_config.cache_type_k,
+        cache_type_v=rc.default_load_config.cache_type_v,
+    )
+
+
+def test_env_unset_emits_no_flag() -> None:
+    a = _env_args()
+    assert "--cache-type-k" not in a and "--cache-type-v" not in a
+
+
+def test_env_set_emits_flag_with_value() -> None:
+    a = _env_args(YSG_KUROSHIO_CACHE_TYPE_K="q8_0", YSG_KUROSHIO_CACHE_TYPE_V="q4_0")
+    assert a[a.index("--cache-type-k") + 1] == "q8_0"
+    assert a[a.index("--cache-type-v") + 1] == "q4_0"
