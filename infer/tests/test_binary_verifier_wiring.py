@@ -18,11 +18,12 @@ def test_sha_present_builds_verifier() -> None:
     assert isinstance(v, Sha256BinaryVerifier)
 
 
-def test_absent_on_spawning_role_warns_and_returns_none(caplog: pytest.LogCaptureFixture) -> None:
-    with caplog.at_level(logging.WARNING):
-        v = _build_binary_verifier({}, "chat")
-    assert v is None
-    assert "DISABLED" in caplog.text and _LLAMA_SERVER_SHA256_ENV in caplog.text
+def test_absent_on_spawning_role_refuses_fail_closed() -> None:
+    # red-council 2027-01-02 / DoR D49: a spawning role (classifier/chat) must REFUSE to
+    # start when the pinned digest is absent — serving an unverified llama-server is a
+    # fail-open we no longer allow. No opt-out flag (no dishonest-mode escape hatch).
+    with pytest.raises(RuntimeError, match=_LLAMA_SERVER_SHA256_ENV):
+        _build_binary_verifier({}, "chat")
 
 
 def test_absent_on_puller_is_silent(caplog: pytest.LogCaptureFixture) -> None:

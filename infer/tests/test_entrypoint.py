@@ -39,6 +39,7 @@ def _classifier_env(blob_root: Path) -> dict[str, str]:
     return {
         "YSG_KUROSHIO_ROLE": "classifier",
         "YSG_KUROSHIO_BLOB_STORE_ROOT": str(blob_root),
+        "YSG_KUROSHIO_LLAMA_SERVER_SHA256": "a85c95ca6f5aa38c32f8ad470dba2b660e861f05a30d681b77e2bbe3bb2f5dab",
         "YSG_KUROSHIO_KEEP_ALIVE_PIN": "true",
         "YSG_KUROSHIO_MAX_CTX": "2048",
         "YSG_KUROSHIO_MAX_CONCURRENCY": "8",
@@ -54,6 +55,7 @@ def _chat_env(blob_root: Path) -> dict[str, str]:
     return {
         "YSG_KUROSHIO_ROLE": "chat",
         "YSG_KUROSHIO_BLOB_STORE_ROOT": str(blob_root),
+        "YSG_KUROSHIO_LLAMA_SERVER_SHA256": "a85c95ca6f5aa38c32f8ad470dba2b660e861f05a30d681b77e2bbe3bb2f5dab",
         "YSG_KUROSHIO_KEEP_ALIVE_PIN": "false",
         "YSG_KUROSHIO_MAX_CTX": "8192",
         "YSG_KUROSHIO_MAX_CONCURRENCY": "4",
@@ -372,6 +374,10 @@ def test_create_asgi_app_fails_closed_before_touching_the_filesystem(tmp_path: P
 def test_create_asgi_app_defaults_to_os_environ(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("YSG_KUROSHIO_ROLE", "chat")
     monkeypatch.setenv("YSG_KUROSHIO_BLOB_STORE_ROOT", str(tmp_path))
+    monkeypatch.setenv(
+        "YSG_KUROSHIO_LLAMA_SERVER_SHA256",
+        "a85c95ca6f5aa38c32f8ad470dba2b660e861f05a30d681b77e2bbe3bb2f5dab",
+    )
     app = create_asgi_app()  # no explicit env -> os.environ
     client = TestClient(app)
     assert client.get("/healthz").status_code == 200

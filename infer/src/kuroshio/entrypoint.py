@@ -364,21 +364,23 @@ def _build_binary_verifier(env: Mapping[str, str], role: str) -> Sha256BinaryVer
     """Construct the serve-time binary verifier from the pinned ASSET_SHA256.
 
     The digest is the one `fetch-llama-server.sh` records in its manifest; the deploy
-    layer surfaces it as ``YSG_KUROSHIO_LLAMA_SERVER_SHA256``. When present it is
-    enforced fail-closed at every spawn. When absent on a role that SPAWNS a binary
-    (classifier/chat, not puller) we log a loud warning rather than refuse — so an
-    existing deploy that has not yet wired the digest still boots — but a swapped
-    binary would then go uncaught, which is exactly what the warning says.
+    layer surfaces it as ``YSG_KUROSHIO_LLAMA_SERVER_SHA256``. It is enforced
+    fail-closed at every spawn. A role that SPAWNS a binary (classifier/chat, not
+    puller) now REFUSES to start when the digest is absent: serving an unverified
+    llama-server — swappable between fetch and spawn (TOCTOU) — is a fail-open we do
+    not allow (red-council 2027-01-02 / YSG-RISK-333; DoR D49). There is deliberately
+    no opt-out flag (no dishonest-mode escape hatch). The puller spawns no binary, so
+    it needs no verifier and returns ``None``.
     """
     sha = (env.get(_LLAMA_SERVER_SHA256_ENV) or "").strip()
     if sha:
         return Sha256BinaryVerifier(sha)
     if role != "puller":
-        logger.warning(
-            "%s is not set: serve-time llama-server binary verification is DISABLED for "
-            "role %r. A binary swapped between fetch and spawn (TOCTOU) would NOT be caught. "
-            "Wire the pinned ASSET_SHA256 from the fetch manifest to enforce it.",
-            _LLAMA_SERVER_SHA256_ENV, role,
+        raise RuntimeError(
+            f"{_LLAMA_SERVER_SHA256_ENV} is not set for spawning role {role!r}: refusing to "
+            "start. Serve-time llama-server binary verification cannot be skipped — a binary "
+            "swapped between fetch and spawn (TOCTOU) would go uncaught. Wire the pinned "
+            "ASSET_SHA256 from the fetch manifest (the installer passes --llama-sha256)."
         )
     return None
 

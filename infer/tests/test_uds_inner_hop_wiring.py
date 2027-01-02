@@ -201,10 +201,12 @@ def test_entrypoint_wires_the_inner_socket_dir(tmp_path: Path) -> None:
     from kuroshio.entrypoint import create_asgi_app
 
     d = tmp_path / "ctl"
+    _pin = "a85c95ca6f5aa38c32f8ad470dba2b660e861f05a30d681b77e2bbe3bb2f5dab"
     app = create_asgi_app({
         "YSG_KUROSHIO_ROLE": "classifier", "YSG_KUROSHIO_BLOB_STORE_ROOT": str(tmp_path / "b"),
+        "YSG_KUROSHIO_LLAMA_SERVER_SHA256": _pin,
         "YSG_KUROSHIO_INNER_SOCKET_DIR": str(d),
     })
     assert app.state.supervisor._socket_dir == d
-    app2 = create_asgi_app({"YSG_KUROSHIO_ROLE": "classifier", "YSG_KUROSHIO_BLOB_STORE_ROOT": str(tmp_path / "b")})
+    app2 = create_asgi_app({"YSG_KUROSHIO_ROLE": "classifier", "YSG_KUROSHIO_BLOB_STORE_ROOT": str(tmp_path / "b"), "YSG_KUROSHIO_LLAMA_SERVER_SHA256": _pin})
     assert app2.state.supervisor._socket_dir is None

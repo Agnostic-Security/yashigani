@@ -320,6 +320,7 @@ def test_build_server_serves_the_real_app_over_mtls_uds(sockdir: Path, pki: dict
     env = {
         "YSG_KUROSHIO_ROLE": "classifier",
         "YSG_KUROSHIO_BLOB_STORE_ROOT": str(sockdir / "blobs"),
+        "YSG_KUROSHIO_LLAMA_SERVER_SHA256": "a85c95ca6f5aa38c32f8ad470dba2b660e861f05a30d681b77e2bbe3bb2f5dab",
         UDS_PATH_ENV: str(sockdir / "run" / "engine.sock"),
         TLS_CERT_ENV: str(pki["srv"][0]), TLS_KEY_ENV: str(pki["srv"][1]), TLS_CA_ENV: str(pki["ca"]),
     }
